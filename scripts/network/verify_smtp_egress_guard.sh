@@ -25,7 +25,7 @@ cat >"$TMP_DIR/listener.py" <<'PY'
 import socketserver
 import threading
 
-PORTS = [25, 465, 587, 1025, 2525, 8080]
+PORTS = [25, 465, 587, 1025, 2526, 8025, 10025, 49152, 8080]
 
 
 class Handler(socketserver.BaseRequestHandler):
@@ -52,7 +52,7 @@ import sys
 import urllib.request
 
 LISTENER_IP = os.environ["LISTENER_IP"]
-SMTP_PORTS = [25, 465, 587, 1025, 2525]
+SMTP_PORTS = [25, 465, 587, 1025, 2526, 8025, 10025, 49152]
 failures = []
 
 
@@ -91,6 +91,18 @@ for port in SMTP_PORTS:
         False,
     )
 
+try:
+    listener_v6 = socket.getaddrinfo(LISTENER_IP, 25, socket.AF_INET6)
+except OSError:
+    listener_v6 = []
+if listener_v6:
+    for port in SMTP_PORTS:
+        check(
+            f"Non-Mailpit IPv6 SMTP [{LISTENER_IP}]:{port} blocked",
+            can_connect(LISTENER_IP, port),
+            False,
+        )
+
 check(
     "Non-SMTP control port 8080 remains reachable",
     can_connect(LISTENER_IP, 8080),
@@ -117,8 +129,9 @@ LISTENER_IP="$(docker inspect "$LISTENER" --format '{{range .NetworkSettings.Net
 docker run -d --name "$GUARDED" --cap-add NET_ADMIN \
     --network "$MAILPIT_NETWORK" \
     -e ENVIRONMENT=development \
-    -e SMTP_GUARD_ALLOWED_HOST=mailpit \
-    -e SMTP_GUARD_ALLOWED_PORT=1025 \
+    -e SMTP_GUARD_ALLOWED_HOST=external.example \
+    -e SMTP_GUARD_ALLOWED_PORT=2526 \
+    -e SMTP_GUARD_PORTS="" \
     -v "$TMP_DIR/probe.py:/probe.py:ro" \
     --entrypoint /app/scripts/network/smtp_egress_guard.sh \
     "$IMAGE" sleep 300 >/dev/null

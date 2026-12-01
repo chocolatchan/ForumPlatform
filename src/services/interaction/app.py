@@ -151,6 +151,54 @@ async def get_user_reputation(user_id: uuid.UUID) -> dict[str, int | str]:
 # =============================================================================
 # Voting & Reactions
 # =============================================================================
+async def _read_vote_state(
+    *, target_type: str, target_id: uuid.UUID, user_id: uuid.UUID
+) -> dict[str, object]:
+    async with interaction_db.session() as session:
+        target_column = Vote.thread_id if target_type == "thread" else Vote.comment_id
+        vote_query = select(Vote.value).where(
+            Vote.voter_id == user_id,
+            target_column == target_id,
+        )
+        my_vote = (await session.execute(vote_query)).scalar_one_or_none()
+        score_query = select(func.coalesce(func.sum(Vote.value), 0)).where(
+            target_column == target_id
+        )
+        score = (await session.execute(score_query)).scalar_one()
+    return {
+        "target_type": target_type,
+        "target_id": str(target_id),
+        "my_vote": my_vote,
+        "score": int(score),
+    }
+
+
+@app.get(
+    "/threads/{thread_id}/vote",
+    tags=["Interactions"],
+    dependencies=[Depends(get_current_user)],
+)
+async def get_thread_vote(
+    thread_id: uuid.UUID,
+    current_user: InteractionUser = Depends(get_current_user),
+) -> dict[str, object]:
+    """Return aggregate thread score and the authenticated user's vote state."""
+    return await _read_vote_state(target_type="thread", target_id=thread_id, user_id=current_user.id)
+
+
+@app.get(
+    "/comments/{comment_id}/vote",
+    tags=["Interactions"],
+    dependencies=[Depends(get_current_user)],
+)
+async def get_comment_vote(
+    comment_id: uuid.UUID,
+    current_user: InteractionUser = Depends(get_current_user),
+) -> dict[str, object]:
+    """Return aggregate comment score and the authenticated user's vote state."""
+    return await _read_vote_state(target_type="comment", target_id=comment_id, user_id=current_user.id)
+
+
 @app.put(
     "/threads/{thread_id}/vote",
     tags=["Interactions"],

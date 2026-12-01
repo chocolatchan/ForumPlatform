@@ -19,6 +19,8 @@ Journeys verified:
 """
 
 import contextlib
+import re
+import subprocess
 import time
 import uuid
 
@@ -44,10 +46,7 @@ def get_latest_otp_from_mailpit(
                 to_addrs = [to.get("Address", "") for to in msg.get("To", [])]
                 if recipient.lower() in [a.lower() for a in to_addrs]:
                     # Extract 6-digit OTP code from snippet
-                    snippet = msg.get("Snippet", "")
-                    import re
-
-                    match = re.search(r"\b(\d{6})\b", snippet)
+                    match = re.search(r"\b(\d{6})\b", msg.get("Snippet", ""))
                     if match:
                         return match.group(1)
         time.sleep(0.5)
@@ -64,6 +63,190 @@ def reset_user_service_rate_limiters() -> None:
     """Reset in-memory rate limiters in the live user service container between tests."""
     with contextlib.suppress(Exception):
         httpx.post("http://localhost:8001/test/reset-rate-limiters", timeout=3.0)
+
+
+def create_verified_user(prefix: str = "user", role: str = "member") -> dict[str, str]:
+    """Register and verify an isolated dynamic test user, optionally elevating role."""
+    reset_user_service_rate_limiters()
+    u_name = f"{prefix}_{uuid.uuid4().hex[:8]}"
+    u_email = f"{u_name}@example.test"
+    u_pass = f"P!{uuid.uuid4().hex[:10]}"
+
+    cl = httpx.Client(base_url=GATEWAY_BASE_URL)
+    r_csrf = cl.get("/api/v1/auth/csrf")
+    assert r_csrf.status_code == 200
+    csrf_tok = r_csrf.json()["csrf_token"]
+
+    purge_mailpit()
+    r_reg = cl.post(
+        "/api/v1/auth/register",
+        json={"username": u_name, "email": u_email, "password": u_pass},
+        headers={"X-CSRF-Token": csrf_tok},
+    )
+    assert r_reg.status_code == 202
+    otp = get_latest_otp_from_mailpit(u_email)
+
+    r_ver = cl.post(
+        "/api/v1/auth/register/verify",
+        json={"email": u_email, "otp": otp},
+        headers={"X-CSRF-Token": csrf_tok},
+    )
+    assert r_ver.status_code == 201
+    u_id = r_ver.json()["user"]["id"]
+
+    if role != "member":
+        subprocess.run(
+            [
+                "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_users",
+                "-c", f"UPDATE users.accounts SET role='{role}' WHERE id='{u_id}';",
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+    return {
+        "username": u_name,
+        "email": u_email,
+        "password": u_pass,
+        "user_id": u_id,
+        "role": role,
+        "csrf_token": csrf_tok,
+    }
+
+
+def login_user(page, username: str, password: str) -> None:
+    """Perform UI login for a given user on the active page."""
+    reset_user_service_rate_limiters()
+    page.goto("/")
+    expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+    page.locator("#navbar button:has-text('Log In')").click()
+    expect(page.locator("#view-login")).to_be_visible()
+    page.fill("#login-identifier", username)
+    page.fill("#login-password", password)
+    page.click("#btn-login-submit")
+    expect(page.locator("#view-home")).to_be_visible()
+
+
+def delete_user(user_id: str, email: str | None = None) -> None:
+    """Clean up a dynamically created test user."""
+    cmd = f"DELETE FROM users.accounts WHERE id='{user_id}';"
+    if email:
+        cmd += f" DELETE FROM users.pending_registrations WHERE email_normalized='{email.lower()}';"
+    subprocess.run(
+        [
+            "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_users",
+            "-c", cmd,
+        ],
+        capture_output=True,
+    )
+
+
+def create_seed_thread(
+    title: str,
+    body: str = "Automated seed thread body with enough length for schema validation.",
+    wait_for_search_q: str | None = None,
+) -> dict:
+    """Create an isolated verified author, category (if none exists), and thread via API."""
+    author = create_verified_user("seed_au", role="member")
+    cl = httpx.Client(base_url=GATEWAY_BASE_URL)
+    r_login = cl.post(
+        "/api/v1/auth/login",
+        json={"login": author["username"], "password": author["password"]},
+        headers={"X-CSRF-Token": author["csrf_token"]},
+    )
+    assert r_login.status_code == 200
+
+    cats = cl.get("/api/v1/categories").json().get("items", [])
+    created_cat_id = ""
+    admin = None
+    if cats:
+        cat_id = cats[0]["id"]
+    else:
+        admin = create_verified_user("seed_adm", role="admin")
+        cl_adm = httpx.Client(base_url=GATEWAY_BASE_URL)
+        r_adm_login = cl_adm.post(
+            "/api/v1/auth/login",
+            json={"login": admin["username"], "password": admin["password"]},
+            headers={"X-CSRF-Token": admin["csrf_token"]},
+        )
+        assert r_adm_login.status_code == 200
+        slug = f"seed-cat-{uuid.uuid4().hex[:6]}"
+        r_cat = cl_adm.post(
+            "/api/v1/admin/categories",
+            json={
+                "name": f"General {uuid.uuid4().hex[:4]}",
+                "slug": slug,
+                "description": "Seed category",
+            },
+            headers={"X-CSRF-Token": admin["csrf_token"]},
+        )
+        assert r_cat.status_code == 201
+        cat_id = r_cat.json()["id"]
+        created_cat_id = cat_id
+
+    r_th = cl.post(
+        "/api/v1/threads",
+        json={"category_id": cat_id, "title": title, "body": body},
+        headers={"X-CSRF-Token": author["csrf_token"]},
+    )
+    assert r_th.status_code == 201
+    thread_id = r_th.json()["id"]
+
+    if wait_for_search_q:
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            r_sr = cl.get("/api/v1/search", params={"q": wait_for_search_q, "limit": 20})
+            if r_sr.status_code == 200 and any(
+                (item.get("thread_id") or item.get("id")) == thread_id
+                for item in r_sr.json().get("items", [])
+            ):
+                break
+            time.sleep(0.25)
+
+    return {
+        "thread_id": thread_id,
+        "title": title,
+        "category_id": cat_id,
+        "created_cat_id": created_cat_id,
+        "author": author,
+        "admin": admin,
+    }
+
+
+def cleanup_seed_thread(seed: dict | None) -> None:
+    """Clean up resources created by create_seed_thread."""
+    if not seed:
+        return
+    thread_id = seed.get("thread_id")
+    if thread_id:
+        subprocess.run(
+            [
+                "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_content",
+                "-c", f"DELETE FROM content.threads WHERE id='{thread_id}';",
+            ],
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_search",
+                "-c", f"DELETE FROM search.documents WHERE source_id='{thread_id}';",
+            ],
+            capture_output=True,
+        )
+    if seed.get("created_cat_id"):
+        subprocess.run(
+            [
+                "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_content",
+                "-c", f"DELETE FROM content.categories WHERE id='{seed['created_cat_id']}';",
+            ],
+            capture_output=True,
+        )
+    author = seed.get("author")
+    if author:
+        delete_user(author["user_id"], author["email"])
+    admin = seed.get("admin")
+    if admin:
+        delete_user(admin["user_id"], admin["email"])
 
 
 @pytest.fixture(autouse=True)
@@ -235,7 +418,8 @@ def test_browser_invalid_credentials_error_handling(browser_context):
 
     alert = page.locator("#global-alert")
     expect(alert).to_be_visible()
-    assert "invalid username/email or password" in alert.inner_text().lower()
+    assert "sign-in details are not recognized" in alert.inner_text().lower()
+    assert "invalid_credentials" not in alert.inner_text().lower()
 
     page.close()
 
@@ -272,82 +456,82 @@ def test_browser_thread_creation_lifecycle(browser_context):
 
     # Register and activate a fresh author
     username = f"author_{uuid.uuid4().hex[:6]}"
-    email = "tester@example.test"
+    email = f"{username}@example.test"
     password = "AuthorPassword123!"
+    thread_title = f"Browser Verification Topic {uuid.uuid4().hex[:6]}"
 
     # Pre-clean mailpit and test account
     purge_mailpit()
     import subprocess
 
-    subprocess.run(
-        [
-            "docker",
-            "exec",
-            "forum_postgres",
-            "psql",
-            "-U",
-            "forum_admin",
-            "-d",
-            "forum_users",
-            "-c",
-            f"DELETE FROM users.accounts WHERE email='{email}'; DELETE FROM users.pending_registrations WHERE email_normalized='{email}';",
-        ],
-        capture_output=True,
-    )
+    try:
+        page.locator("#navbar button:has-text('Sign Up')").click()
+        expect(page.locator("#view-register")).to_be_visible()
+        page.fill("#reg-username", username)
+        page.fill("#reg-email", email)
+        page.fill("#reg-password", password)
+        page.click("#btn-reg-submit")
 
-    page.locator("#navbar button:has-text('Sign Up')").click()
-    expect(page.locator("#view-register")).to_be_visible()
-    page.fill("#reg-username", username)
-    page.fill("#reg-email", email)
-    page.fill("#reg-password", password)
-    page.click("#btn-reg-submit")
+        # Expect transition to OTP
+        expect(page.locator("#view-verify-otp")).to_be_visible()
+        otp = get_latest_otp_from_mailpit(email)
+        page.fill("#verify-otp-code", otp)
+        page.click("#btn-verify-submit")
 
-    # Expect transition to OTP
-    expect(page.locator("#view-verify-otp")).to_be_visible()
-    otp = get_latest_otp_from_mailpit(email)
-    page.fill("#verify-otp-code", otp)
-    page.click("#btn-verify-submit")
+        # Expect transition to Login
+        expect(page.locator("#view-login")).to_be_visible()
 
-    # Expect transition to Login
-    expect(page.locator("#view-login")).to_be_visible()
+        # Login
+        page.fill("#login-identifier", username)
+        page.fill("#login-password", password)
+        page.click("#btn-login-submit")
 
-    # Login
-    page.fill("#login-identifier", username)
-    page.fill("#login-password", password)
-    page.click("#btn-login-submit")
+        # Expect transition to Home
+        expect(page.locator("#view-home")).to_be_visible()
 
-    # Expect transition to Home
-    expect(page.locator("#view-home")).to_be_visible()
+        # Click + New Thread
+        new_thread_btn = page.locator("#btn-create-thread-view")
+        expect(new_thread_btn).to_be_visible()
+        new_thread_btn.click()
 
-    # Click + New Thread
-    new_thread_btn = page.locator("#btn-create-thread-view")
-    expect(new_thread_btn).to_be_visible()
-    new_thread_btn.click()
+        expect(page.locator("#view-create-thread")).to_be_visible()
 
-    expect(page.locator("#view-create-thread")).to_be_visible()
+        # Fill thread form
+        page.fill("#thread-title", thread_title)
+        # Check if category options loaded from backend
+        select = page.locator("#thread-category")
+        expect(select).to_be_visible()
+        page.fill(
+            "#thread-content", "This discussion thread was generated by automated browser validation."
+        )
+        page.click("#form-create-thread button[type='submit']")
 
-    # Fill thread form
-    thread_title = f"Browser Verification Topic {uuid.uuid4().hex[:6]}"
-    page.fill("#thread-title", thread_title)
-    # Check if category options loaded from backend
-    select = page.locator("#thread-category")
-    expect(select).to_be_visible()
-    page.fill(
-        "#thread-content", "This discussion thread was generated by automated browser validation."
-    )
-    page.click("#form-create-thread button[type='submit']")
+        # Expect success alert
+        alert = page.locator("#global-alert")
+        expect(alert).to_be_visible()
+        assert "thread published" in alert.inner_text().lower()
 
-    # Expect success alert
-    alert = page.locator("#global-alert")
-    expect(alert).to_be_visible()
-    assert "thread published" in alert.inner_text().lower()
+        # Redirects to home discussions view
+        expect(page.locator("#view-home")).to_be_visible()
 
-    # Redirects to home discussions view
-    expect(page.locator("#view-home")).to_be_visible()
-
-    # Log out to clear session for next test
-    page.locator("#navbar button:has-text('Log Out')").click()
-    page.close()
+        # Log out to clear session for next test
+        page.locator("#navbar button:has-text('Log Out')").click()
+        page.close()
+    finally:
+        subprocess.run(
+            [
+                "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_content",
+                "-c", f"DELETE FROM content.threads WHERE title='{thread_title}';",
+            ],
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_users",
+                "-c", f"DELETE FROM users.accounts WHERE username='{username}'; DELETE FROM users.pending_registrations WHERE email_normalized='{email}';",
+            ],
+            capture_output=True,
+        )
 
 
 def test_browser_rbac_and_restricted_navigation(browser_context):
@@ -460,299 +644,671 @@ def test_browser_stored_xss_thread_rendering_safety(browser_context):
 
 
 def test_browser_thread_and_comment_voting_reconciliation(browser_context):
-    """Verify thread and comment voting mutations and live score reconciliation."""
-    page = browser_context.new_page()
-    page.goto("/")
+    """Verify thread and comment voting mutations, transitions, reload persistence, and error handling."""
+    import re
+    import subprocess
 
-    expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+    import httpx
 
-    # Login as admin user
-    page.locator("#navbar button:text('Log In')").click()
-    page.fill("#login-identifier", "adm")
-    page.fill("#login-password", "AdminPass123!")
-    page.click("#btn-login-submit")
-    expect(page.locator("#view-home")).to_be_visible()
+    from tests.test_browser_e2e import GATEWAY_BASE_URL, get_latest_otp_from_mailpit, purge_mailpit
 
-    # Upvote first thread in feed
-    up_btn = page.locator(".vote-up-btn").first
-    up_btn.click()
-    counter = page.locator(".vote-counter").first
-    expect(counter).to_be_visible()
+    def _create_verified_user(prefix="voter"):
+        with contextlib.suppress(Exception):
+            httpx.post("http://localhost:8001/test/reset-rate-limiters", timeout=3.0)
+        u_name = f"{prefix}_{uuid.uuid4().hex[:8]}"
+        u_email = f"{u_name}@example.test"
+        u_pass = f"P!{uuid.uuid4().hex[:10]}"
 
-    # Open thread detail and vote on comment
-    first_thread = page.locator(".thread-title-link").first
-    first_thread.click()
-    expect(page.locator("#view-thread-detail")).to_be_visible()
+        cl = httpx.Client(base_url=GATEWAY_BASE_URL)
+        r_csrf = cl.get("/api/v1/auth/csrf")
+        assert r_csrf.status_code == 200
+        csrf_tok = r_csrf.json()["csrf_token"]
 
-    # If no comment exists, post one first
-    if not page.locator(".vote-c-btn").first.is_visible():
-        page.fill("#comment-body-input", "Verification response for voting test.")
-        page.click("#form-create-comment button[type='submit']")
-        expect(page.locator("#global-alert")).to_contain_text("Comment appended", ignore_case=True)
+        purge_mailpit()
+        r_reg = cl.post(
+            "/api/v1/auth/register",
+            json={"username": u_name, "email": u_email, "password": u_pass},
+            headers={"X-CSRF-Token": csrf_tok},
+        )
+        assert r_reg.status_code == 202
+        otp = get_latest_otp_from_mailpit(u_email)
 
-    c_vote_btn = page.locator(".vote-c-btn").first
-    expect(c_vote_btn).to_be_visible()
-    c_vote_btn.click()
-    expect(c_vote_btn).to_be_visible()
+        r_ver = cl.post(
+            "/api/v1/auth/register/verify",
+            json={"email": u_email, "otp": otp},
+            headers={"X-CSRF-Token": csrf_tok},
+        )
+        assert r_ver.status_code == 201
+        u_id = r_ver.json()["user"]["id"]
+        return {"username": u_name, "email": u_email, "password": u_pass, "user_id": u_id, "csrf_token": csrf_tok}
 
-    page.close()
+    def _login(pg, username, password):
+        with contextlib.suppress(Exception):
+            httpx.post("http://localhost:8001/test/reset-rate-limiters", timeout=3.0)
+        pg.goto("/")
+        expect(pg.locator("h2:text('Community Discussions')")).to_be_visible()
+        pg.locator("#navbar button:has-text('Log In')").click()
+        expect(pg.locator("#view-login")).to_be_visible()
+        pg.fill("#login-identifier", username)
+        pg.fill("#login-password", password)
+        pg.click("#btn-login-submit")
+        expect(pg.locator("#view-home")).to_be_visible()
+
+    # 1. Author and thread/comment creation
+    author = _create_verified_user("author")
+    client_auth = httpx.Client(base_url=GATEWAY_BASE_URL)
+    r_login = client_auth.post(
+        "/api/v1/auth/login",
+        json={"login": author["username"], "password": author["password"]},
+        headers={"X-CSRF-Token": author["csrf_token"]},
+    )
+    assert r_login.status_code == 200
+
+    cats = client_auth.get("/api/v1/categories").json()["items"]
+    cat_id = cats[0]["id"]
+
+    r_th = client_auth.post(
+        "/api/v1/threads",
+        json={
+            "category_id": cat_id,
+            "title": f"Vote E2E Thread {uuid.uuid4().hex[:6]}",
+            "body": "This thread is created exclusively for voting acceptance tests.",
+        },
+        headers={"X-CSRF-Token": author["csrf_token"]},
+    )
+    assert r_th.status_code == 201
+    test_thread_id = r_th.json()["id"]
+
+    r_cm = client_auth.post(
+        f"/api/v1/threads/{test_thread_id}/comments",
+        json={"body": "Comment created exclusively for voting acceptance tests."},
+        headers={"X-CSRF-Token": author["csrf_token"]},
+    )
+    assert r_cm.status_code == 201
+    test_comment_id = r_cm.json()["id"]
+
+    browser = browser_context.browser
+    try:
+        # 2. Unauthenticated vote attempts
+        ctx_unauth = browser.new_context(base_url=GATEWAY_BASE_URL)
+        page_unauth = ctx_unauth.new_page()
+        page_unauth.goto("/")
+        expect(page_unauth.locator("h2:text('Community Discussions')")).to_be_visible()
+        thread_card_unauth = page_unauth.locator(f".thread-card:has(.thread-title-link[data-id='{test_thread_id}'])")
+        thread_card_unauth.locator(".vote-up-btn").click()
+        alert_unauth = page_unauth.locator("#global-alert-text")
+        expect(alert_unauth).to_contain_text("sign in required", ignore_case=True)
+
+        thread_card_unauth.locator(".thread-title-link").click()
+        expect(page_unauth.locator("#view-thread-detail")).to_be_visible()
+        comment_node_unauth = page_unauth.locator(f".comment-node:has(.vote-c-btn[data-id='{test_comment_id}'])")
+        comment_node_unauth.locator(".vote-c-up-btn").click()
+        expect(alert_unauth).to_contain_text("sign in required", ignore_case=True)
+        ctx_unauth.close()
+
+        # 3. Self-vote rejection
+        ctx_author = browser.new_context(base_url=GATEWAY_BASE_URL)
+        page_author = ctx_author.new_page()
+        _login(page_author, author["username"], author["password"])
+        card_author = page_author.locator(f".thread-card:has(.thread-title-link[data-id='{test_thread_id}'])")
+        card_author.locator(".vote-up-btn").click()
+        alert_author_text = page_author.locator("#global-alert-text")
+        expect(alert_author_text).to_contain_text("You cannot vote on your own content")
+        ctx_author.close()
+
+        # 4. Voter transitions & verification
+        voter = _create_verified_user("voter")
+        ctx_voter = browser.new_context(base_url=GATEWAY_BASE_URL)
+        page_voter = ctx_voter.new_page()
+        _login(page_voter, voter["username"], voter["password"])
+
+        client_voter = httpx.Client(base_url=GATEWAY_BASE_URL)
+        r_vlog = client_voter.post(
+            "/api/v1/auth/login",
+            json={"login": voter["username"], "password": voter["password"]},
+            headers={"X-CSRF-Token": voter["csrf_token"]},
+        )
+        assert r_vlog.status_code == 200
+
+        # Thread voting
+        card_voter = page_voter.locator(f".thread-card:has(.thread-title-link[data-id='{test_thread_id}'])")
+        up_btn = card_voter.locator(".vote-up-btn")
+        down_btn = card_voter.locator(".vote-down-btn")
+        score_counter = card_voter.locator(".vote-counter")
+
+        # Neutral -> Upvote
+        up_btn.click()
+        expect(score_counter).to_have_text("1")
+        expect(up_btn).to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/threads/{test_thread_id}/vote").json()
+        assert st["my_vote"] == 1 and st["score"] == 1
+
+        # Upvote -> Downvote
+        down_btn.click()
+        expect(score_counter).to_have_text("-1")
+        expect(down_btn).to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/threads/{test_thread_id}/vote").json()
+        assert st["my_vote"] == -1 and st["score"] == -1
+
+        # Downvote -> Upvote
+        up_btn.click()
+        expect(score_counter).to_have_text("1")
+        expect(up_btn).to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/threads/{test_thread_id}/vote").json()
+        assert st["my_vote"] == 1 and st["score"] == 1
+
+        # Upvote -> Neutral
+        up_btn.click()
+        expect(score_counter).to_have_text("0")
+        expect(up_btn).not_to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/threads/{test_thread_id}/vote").json()
+        assert st["my_vote"] is None and st["score"] == 0
+
+        # Neutral -> Downvote
+        down_btn.click()
+        expect(score_counter).to_have_text("-1")
+        expect(down_btn).to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/threads/{test_thread_id}/vote").json()
+        assert st["my_vote"] == -1 and st["score"] == -1
+
+        # Downvote -> Neutral
+        down_btn.click()
+        expect(score_counter).to_have_text("0")
+        expect(down_btn).not_to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/threads/{test_thread_id}/vote").json()
+        assert st["my_vote"] is None and st["score"] == 0
+
+        # Upvote and reload persistence
+        up_btn.click()
+        expect(score_counter).to_have_text("1")
+        page_voter.reload()
+        expect(page_voter.locator("h2:text('Community Discussions')")).to_be_visible()
+        card_reloaded = page_voter.locator(f".thread-card:has(.thread-title-link[data-id='{test_thread_id}'])")
+        expect(card_reloaded.locator(".vote-counter")).to_have_text("1")
+        expect(card_reloaded.locator(".vote-up-btn")).to_have_class(re.compile(r"vote-active"))
+
+        # Comment voting
+        card_reloaded.locator(".thread-title-link").click()
+        expect(page_voter.locator("#view-thread-detail")).to_be_visible()
+        comment_node = page_voter.locator(f".comment-node:has(.vote-c-btn[data-id='{test_comment_id}'])")
+        c_up = comment_node.locator(".vote-c-up-btn")
+        c_down = comment_node.locator(".vote-c-down-btn")
+        c_score = comment_node.locator(".comment-vote-counter")
+
+        # Neutral -> Upvote
+        c_up.click()
+        expect(c_score).to_have_text("1")
+        expect(c_up).to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/comments/{test_comment_id}/vote").json()
+        assert st["my_vote"] == 1 and st["score"] == 1
+
+        # Upvote -> Downvote
+        c_down.click()
+        expect(c_score).to_have_text("-1")
+        expect(c_down).to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/comments/{test_comment_id}/vote").json()
+        assert st["my_vote"] == -1 and st["score"] == -1
+
+        # Downvote -> Upvote
+        c_up.click()
+        expect(c_score).to_have_text("1")
+        expect(c_up).to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/comments/{test_comment_id}/vote").json()
+        assert st["my_vote"] == 1 and st["score"] == 1
+
+        # Upvote -> Neutral
+        c_up.click()
+        expect(c_score).to_have_text("0")
+        expect(c_up).not_to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/comments/{test_comment_id}/vote").json()
+        assert st["my_vote"] is None and st["score"] == 0
+
+        # Neutral -> Downvote
+        c_down.click()
+        expect(c_score).to_have_text("-1")
+        expect(c_down).to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/comments/{test_comment_id}/vote").json()
+        assert st["my_vote"] == -1 and st["score"] == -1
+
+        # Downvote -> Neutral
+        c_down.click()
+        expect(c_score).to_have_text("0")
+        expect(c_down).not_to_have_class(re.compile(r"vote-active"))
+        st = client_voter.get(f"/api/v1/comments/{test_comment_id}/vote").json()
+        assert st["my_vote"] is None and st["score"] == 0
+
+        # Downvote and reload persistence
+        c_down.click()
+        expect(c_score).to_have_text("-1")
+        page_voter.reload()
+        expect(page_voter.locator("h2:text('Community Discussions')")).to_be_visible()
+        card_after_reload = page_voter.locator(f".thread-card:has(.thread-title-link[data-id='{test_thread_id}'])")
+        card_after_reload.locator(".thread-title-link").click()
+        expect(page_voter.locator("#view-thread-detail")).to_be_visible()
+
+        comment_reloaded = page_voter.locator(f".comment-node:has(.vote-c-btn[data-id='{test_comment_id}'])")
+        expect(comment_reloaded.locator(".comment-vote-counter")).to_have_text("-1")
+        expect(comment_reloaded.locator(".vote-c-down-btn")).to_have_class(re.compile(r"vote-active"))
+
+        # Controlled failed write: friendly error alert and UI state remains intact
+        def handle_route_fail(route):
+            route.fulfill(
+                status=500,
+                content_type="application/json",
+                body='{"error":{"code":"INTERNAL_ERROR","message":"Simulated vote server failure."}}',
+            )
+
+        page_voter.route("**/*comments/*/vote", handle_route_fail)
+        comment_reloaded.locator(".vote-c-up-btn").click()
+        alert_voter_text = page_voter.locator("#global-alert-text")
+        expect(alert_voter_text).to_be_visible()
+        expect(alert_voter_text).to_contain_text("temporarily unavailable")
+        expect(comment_reloaded.locator(".comment-vote-counter")).to_have_text("-1")
+        expect(comment_reloaded.locator(".vote-c-down-btn")).to_have_class(re.compile(r"vote-active"))
+        ctx_voter.close()
+
+    finally:
+        # Safe cleanup
+        subprocess.run(
+            ["docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_interactions",
+             "-c", f"DELETE FROM interactions.votes WHERE thread_id='{test_thread_id}' OR comment_id='{test_comment_id}';"],
+            capture_output=True,
+        )
+        subprocess.run(
+            ["docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_content",
+             "-c", f"DELETE FROM content.comments WHERE id='{test_comment_id}'; DELETE FROM content.threads WHERE id='{test_thread_id}';"],
+            capture_output=True,
+        )
+        subprocess.run(
+            ["docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_users",
+             "-c", f"DELETE FROM users.accounts WHERE id='{author['user_id']}'; DELETE FROM users.pending_registrations WHERE email_normalized='{author['email']}';"]
+            + ([f"DELETE FROM users.accounts WHERE id='{voter['user_id']}';"] if 'voter' in locals() else []),
+            capture_output=True,
+        )
 
 
 def test_browser_pin_lock_and_best_answer_operations(browser_context):
-    """Verify thread pin/lock mutations and best answer assignment."""
-    page = browser_context.new_page()
-    page.goto("/")
+    """Verify thread pin/lock mutations by admin/moderator and best answer assignment by author."""
+    author = create_verified_user("author_op", role="member")
+    admin = create_verified_user("admin_op", role="admin")
 
-    expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+    test_thread_id = None
+    test_comment_id = None
 
-    # Login as admin user
-    page.locator("#navbar button:text('Log In')").click()
-    page.fill("#login-identifier", "adm")
-    page.fill("#login-password", "AdminPass123!")
-    page.click("#btn-login-submit")
-    expect(page.locator("#view-home")).to_be_visible()
+    try:
+        # 1. Author seeds a thread and candidate comment via API
+        cl_author = httpx.Client(base_url=GATEWAY_BASE_URL)
+        r_login = cl_author.post(
+            "/api/v1/auth/login",
+            json={"login": author["username"], "password": author["password"]},
+            headers={"X-CSRF-Token": author["csrf_token"]},
+        )
+        assert r_login.status_code == 200
 
-    # Open thread detail
-    page.locator(".thread-title-link").first.click()
-    expect(page.locator("#view-thread-detail")).to_be_visible()
+        cats = cl_author.get("/api/v1/categories").json()["items"]
+        cat_id = cats[0]["id"]
 
-    # Pin toggle
-    pin_btn = page.locator("#btn-detail-pin")
-    expect(pin_btn).to_be_visible()
-    pin_btn.click()
-    expect(page.locator("#global-alert")).to_contain_text("pin status modified", ignore_case=True)
+        r_th = cl_author.post(
+            "/api/v1/threads",
+            json={
+                "category_id": cat_id,
+                "title": f"Pin Lock Best Answer {uuid.uuid4().hex[:6]}",
+                "body": "Thread body for pin, lock, and best answer acceptance verification.",
+            },
+            headers={"X-CSRF-Token": author["csrf_token"]},
+        )
+        assert r_th.status_code == 201
+        test_thread_id = r_th.json()["id"]
 
-    # Lock toggle (toggle on then off to restore initial unlocked state)
-    lock_btn = page.locator("#btn-detail-lock")
-    expect(lock_btn).to_be_visible()
-    lock_btn.click()
-    expect(page.locator("#global-alert")).to_contain_text("lock status modified", ignore_case=True)
-    lock_btn.click()
-    expect(page.locator("#global-alert")).to_contain_text("lock status modified", ignore_case=True)
+        r_cm = cl_author.post(
+            f"/api/v1/threads/{test_thread_id}/comments",
+            json={"body": "Candidate best answer comment body."},
+            headers={"X-CSRF-Token": author["csrf_token"]},
+        )
+        assert r_cm.status_code == 201
+        test_comment_id = r_cm.json()["id"]
 
-    # Post comment and mark best answer if author
-    best_btn = page.locator(".btn-mark-best").first
-    if best_btn.is_visible():
+        # 2. Admin logs in to toggle pin and lock
+        page_admin = browser_context.new_page()
+        login_user(page_admin, admin["username"], admin["password"])
+
+        page_admin.locator(f".thread-title-link[data-id='{test_thread_id}']").click()
+        expect(page_admin.locator("#view-thread-detail")).to_be_visible()
+
+        # Pin toggle
+        pin_btn = page_admin.locator("#btn-detail-pin")
+        expect(pin_btn).to_be_visible()
+        pin_btn.click()
+        expect(page_admin.locator("#global-alert")).to_contain_text("pin status modified", ignore_case=True)
+
+        # Lock toggle (toggle on then off to restore unlocked state for best-answer)
+        lock_btn = page_admin.locator("#btn-detail-lock")
+        expect(lock_btn).to_be_visible()
+        lock_btn.click()
+        expect(page_admin.locator("#global-alert")).to_contain_text("lock status modified", ignore_case=True)
+        lock_btn.click()
+        expect(page_admin.locator("#global-alert")).to_contain_text("lock status modified", ignore_case=True)
+        page_admin.close()
+
+        # 3. Author logs in and marks comment as best answer
+        ctx_author = browser_context.browser.new_context(base_url=GATEWAY_BASE_URL)
+        page_author = ctx_author.new_page()
+        login_user(page_author, author["username"], author["password"])
+
+        page_author.locator(f".thread-title-link[data-id='{test_thread_id}']").click()
+        expect(page_author.locator("#view-thread-detail")).to_be_visible()
+
+        best_btn = page_author.locator(f".btn-mark-best[data-id='{test_comment_id}']")
+        expect(best_btn).to_be_visible()
         best_btn.click()
-        expect(page.locator("#global-alert")).to_contain_text(
+        expect(page_author.locator("#global-alert")).to_contain_text(
             "verified resolution", ignore_case=True
         )
+        ctx_author.close()
 
-    page.close()
+    finally:
+        if test_thread_id or test_comment_id:
+            subprocess.run(
+                [
+                    "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_interactions",
+                    "-c", f"DELETE FROM interactions.reputation_ledger WHERE source_id='{test_thread_id}' OR source_id='{test_comment_id}';",
+                ],
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_content",
+                    "-c", f"DELETE FROM content.comments WHERE thread_id='{test_thread_id}'; DELETE FROM content.threads WHERE id='{test_thread_id}';",
+                ],
+                capture_output=True,
+            )
+        delete_user(author["user_id"], author["email"])
+        delete_user(admin["user_id"], admin["email"])
 
 
 def test_browser_bookmark_lifecycle(browser_context):
     """Verify bookmark addition, listing in user profile dossier, and removal."""
+    seed = create_seed_thread(f"Bookmark Target {uuid.uuid4().hex[:6]}")
+    user = create_verified_user("bm_usr", role="member")
     page = browser_context.new_page()
-    page.goto("/")
 
-    expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+    try:
+        login_user(page, user["username"], user["password"])
 
-    # Login as admin user
-    page.locator("#navbar button:text('Log In')").click()
-    page.fill("#login-identifier", "adm")
-    page.fill("#login-password", "AdminPass123!")
-    page.click("#btn-login-submit")
-    expect(page.locator("#view-home")).to_be_visible()
+        # Open thread detail and bookmark
+        page.locator(f".thread-title-link[data-id='{seed['thread_id']}']").click()
+        expect(page.locator("#view-thread-detail")).to_be_visible()
 
-    # Open thread detail and bookmark
-    page.locator(".thread-title-link").first.click()
-    expect(page.locator("#view-thread-detail")).to_be_visible()
+        bm_btn = page.locator("#btn-detail-bookmark")
+        expect(bm_btn).to_be_visible()
+        bm_btn.click()
+        expect(page.locator("#global-alert")).to_contain_text("saved to bookmarks", ignore_case=True)
 
-    bm_btn = page.locator("#btn-detail-bookmark")
-    expect(bm_btn).to_be_visible()
-    bm_btn.click()
-    expect(page.locator("#global-alert")).to_contain_text("saved to bookmarks", ignore_case=True)
+        # Navigate to profile
+        page.evaluate("window.navigateTo('view-profile')")
+        expect(page.locator("#view-profile")).to_be_visible()
+        expect(page.locator("#user-bookmarks-list .bm-link").first).to_be_visible()
 
-    # Navigate to profile
-    page.evaluate("window.navigateTo('view-profile')")
-    expect(page.locator("#view-profile")).to_be_visible()
-    expect(page.locator("#user-bookmarks-list .bm-link").first).to_be_visible()
+        # Remove bookmark
+        page.locator("#user-bookmarks-list .btn-rm-bm").first.click()
+        expect(page.locator("#global-alert")).to_contain_text("Bookmark removed", ignore_case=True)
+        page.close()
 
-    # Remove bookmark
-    page.locator("#user-bookmarks-list .btn-rm-bm").first.click()
-    expect(page.locator("#global-alert")).to_contain_text("Bookmark removed", ignore_case=True)
-
-    page.close()
+    finally:
+        subprocess.run(
+            [
+                "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_interactions",
+                "-c", f"DELETE FROM interactions.bookmarks WHERE user_id='{user['user_id']}';",
+            ],
+            capture_output=True,
+        )
+        delete_user(user["user_id"], user["email"])
+        cleanup_seed_thread(seed)
 
 
 def test_browser_moderation_report_lifecycle(browser_context):
-    """Verify abuse report creation, claim by operator, and resolution actions."""
-    page = browser_context.new_page()
-    page.goto("/")
+    """Verify abuse report creation by member, claim by operator, and resolution actions."""
+    reporter = create_verified_user("mod_rep", role="member")
+    moderator = create_verified_user("mod_op", role="moderator")
 
-    expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+    test_thread_id = None
+    try:
+        # Create dedicated thread to report
+        cl_rep = httpx.Client(base_url=GATEWAY_BASE_URL)
+        r_login = cl_rep.post(
+            "/api/v1/auth/login",
+            json={"login": reporter["username"], "password": reporter["password"]},
+            headers={"X-CSRF-Token": reporter["csrf_token"]},
+        )
+        assert r_login.status_code == 200
 
-    # Login as admin user
-    page.locator("#navbar button:text('Log In')").click()
-    page.fill("#login-identifier", "adm")
-    page.fill("#login-password", "AdminPass123!")
-    page.click("#btn-login-submit")
-    expect(page.locator("#view-home")).to_be_visible()
+        cats = cl_rep.get("/api/v1/categories").json()["items"]
+        cat_id = cats[0]["id"]
 
-    # Open a thread and flag it
-    page.locator(".thread-title-link").first.click()
-    expect(page.locator("#view-thread-detail")).to_be_visible()
+        r_th = cl_rep.post(
+            "/api/v1/threads",
+            json={
+                "category_id": cat_id,
+                "title": f"Report Target Thread {uuid.uuid4().hex[:6]}",
+                "body": "Thread created specifically for moderation report browser verification.",
+            },
+            headers={"X-CSRF-Token": reporter["csrf_token"]},
+        )
+        assert r_th.status_code == 201
+        test_thread_id = r_th.json()["id"]
 
-    # Pre-clean any active reports by adm on this thread
-    import subprocess
+        # 1. Reporter files report in browser
+        page_rep = browser_context.new_page()
+        login_user(page_rep, reporter["username"], reporter["password"])
 
-    subprocess.run(
-        [
-            "docker",
-            "exec",
-            "forum_postgres",
-            "psql",
-            "-U",
-            "forum_admin",
-            "-d",
-            "forum_moderation",
-            "-c",
-            "DELETE FROM moderation.reports WHERE status IN ('pending', 'reviewing');",
-        ],
-        capture_output=True,
-    )
+        page_rep.locator(f".thread-title-link[data-id='{test_thread_id}']").click()
+        expect(page_rep.locator("#view-thread-detail")).to_be_visible()
 
-    page.click("#btn-detail-flag")
+        page_rep.click("#btn-detail-flag")
+        expect(page_rep.locator("#report-drawer")).to_have_class("drawer open")
+        page_rep.select_option("#report-reason-select", "spam")
+        page_rep.fill("#report-details-input", "Automated browser spam report.")
+        page_rep.click("#form-submit-report button[type='submit']")
+        expect(page_rep.locator("#global-alert")).to_contain_text(
+            "transmitted to operator queue", ignore_case=True
+        )
+        page_rep.close()
 
-    # Report drawer open
-    expect(page.locator("#report-drawer")).to_have_class("drawer open")
-    page.select_option("#report-reason-select", "spam")
-    page.fill("#report-details-input", "Automated browser spam report.")
-    page.click("#form-submit-report button[type='submit']")
-    expect(page.locator("#global-alert")).to_contain_text(
-        "transmitted to operator queue", ignore_case=True
-    )
+        # 2. Moderator claims and resolves report
+        ctx_mod = browser_context.browser.new_context(base_url=GATEWAY_BASE_URL)
+        page_mod = ctx_mod.new_page()
+        login_user(page_mod, moderator["username"], moderator["password"])
 
-    # Navigate to Admin / Moderation view
-    page.evaluate("window.navigateTo('view-admin')")
-    expect(page.locator("#view-admin")).to_be_visible()
+        page_mod.locator("#navbar button:has-text('MODERATION'), #navbar button:has-text('OPERATOR // ADMIN')").click()
+        expect(page_mod.locator("#view-admin")).to_be_visible()
 
-    # Pending queue claim
-    expect(page.locator("#moderation-reports-tbody tr").first).to_be_visible()
-    claim_btn = page.locator(".btn-claim-report").first
-    if claim_btn.is_visible():
+        # Find report row for this target thread
+        rep_row = page_mod.locator(f"#moderation-reports-tbody tr:has-text('{test_thread_id[:8]}')").first
+        expect(rep_row).to_be_visible()
+        claim_btn = rep_row.locator(".btn-claim-report")
+        expect(claim_btn).to_be_visible()
         claim_btn.click()
-        expect(page.locator("#global-alert")).to_contain_text(
+        expect(page_mod.locator("#global-alert")).to_contain_text(
             "claimed for review", ignore_case=True
         )
 
-    # Reviewing / Claimed tab resolution
-    page.click("#mod-tab-claimed")
-    expect(page.locator("#moderation-reports-tbody tr").first).to_be_visible()
-    dismiss_btn = page.locator(".btn-resolve-dismiss").first
-    if dismiss_btn.is_visible():
+        # Claimed tab resolution
+        page_mod.click("#mod-tab-claimed")
+        rep_claimed_row = page_mod.locator(f"#moderation-reports-tbody tr:has-text('{test_thread_id[:8]}')").first
+        expect(rep_claimed_row).to_be_visible()
+        dismiss_btn = rep_claimed_row.locator(".btn-resolve-dismiss")
+        expect(dismiss_btn).to_be_visible()
         dismiss_btn.click()
-        expect(page.locator("#global-alert")).to_contain_text("marked resolved", ignore_case=True)
+        expect(page_mod.locator("#global-alert")).to_contain_text("marked resolved", ignore_case=True)
+        ctx_mod.close()
 
-    page.close()
+    finally:
+        if test_thread_id:
+            subprocess.run(
+                [
+                    "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_moderation",
+                    "-c", f"DELETE FROM moderation.reports WHERE target_id='{test_thread_id}';",
+                ],
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_content",
+                    "-c", f"DELETE FROM content.threads WHERE id='{test_thread_id}';",
+                ],
+                capture_output=True,
+            )
+        delete_user(reporter["user_id"], reporter["email"])
+        delete_user(moderator["user_id"], moderator["email"])
 
 
 def test_browser_admin_role_mutation_and_rejection(browser_context):
     """Verify admin role mutation and non-admin role mutation rejection."""
-    page = browser_context.new_page()
-    page.goto("/")
+    member_user = create_verified_user("reg_member", role="member")
+    admin_user = create_verified_user("sys_admin", role="admin")
 
-    expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+    try:
+        page = browser_context.new_page()
 
-    # 1. Member login and restricted access guard
-    page.locator("#navbar button:text('Log In')").click()
-    page.fill("#login-identifier", "devuser")
-    page.fill("#login-password", "AdminPass123!")
-    page.click("#btn-login-submit")
-    expect(page.locator("#view-home")).to_be_visible()
+        # 1. Member login and restricted access guard
+        login_user(page, member_user["username"], member_user["password"])
 
-    # Attempt to open admin view
-    page.evaluate("window.navigateTo('view-admin')")
-    alert = page.locator("#global-alert")
-    expect(alert).to_be_visible()
-    assert "access denied" in alert.inner_text().lower()
+        # Attempt to open admin view
+        page.evaluate("window.navigateTo('view-admin')")
+        alert = page.locator("#global-alert")
+        expect(alert).to_be_visible()
+        assert "access denied" in alert.inner_text().lower()
 
-    # Log out
-    page.locator("#navbar button:has-text('Log Out')").click()
-    expect(page.locator("#navbar button:text('Log In')")).to_be_visible()
+        # Log out
+        page.locator("#navbar button:has-text('Log Out')").click()
+        expect(page.locator("#navbar button:text('Log In')")).to_be_visible()
 
-    # 2. Admin login and role mutation
-    page.locator("#navbar button:text('Log In')").click()
-    page.fill("#login-identifier", "adm")
-    page.fill("#login-password", "AdminPass123!")
-    page.click("#btn-login-submit")
-    expect(page.locator("#view-home")).to_be_visible()
+        # 2. Admin login and role mutation
+        login_user(page, admin_user["username"], admin_user["password"])
 
-    page.locator("#navbar button:has-text('OPERATOR // ADMIN')").click()
-    expect(page.locator("#view-admin")).to_be_visible()
+        page.locator("#navbar button:has-text('OPERATOR // ADMIN')").click()
+        expect(page.locator("#view-admin")).to_be_visible()
 
-    # Accept role change confirmation
-    page.on("dialog", lambda dialog: dialog.accept())
+        # Accept role change confirmation
+        page.on("dialog", lambda dialog: dialog.accept())
 
-    select_role = page.locator("#admin-user-tbody select.select-role-change").first
-    expect(select_role).to_be_visible()
-    select_role.select_option("moderator")
-    expect(alert).to_contain_text("privilege", ignore_case=True)
+        select_role = page.locator(f"#admin-user-tbody select.select-role-change[data-id='{member_user['user_id']}']")
+        expect(select_role).to_be_visible()
 
-    select_role.select_option("member")
-    expect(alert).to_contain_text("privilege", ignore_case=True)
+        select_role.select_option("moderator")
+        expect(alert).to_contain_text("privilege", ignore_case=True)
 
-    page.close()
+        expect(select_role).to_be_visible()
+        select_role.select_option("member")
+        expect(alert).to_contain_text("privilege", ignore_case=True)
+        page.close()
+
+    finally:
+        delete_user(member_user["user_id"], member_user["email"])
+        delete_user(admin_user["user_id"], admin_user["email"])
 
 
 def test_browser_thread_deletion_conflict_modal(browser_context):
     """Verify thread deletion conflict handling when active comments exist (HTTP 409)."""
-    page = browser_context.new_page()
-    page.goto("/")
+    author = create_verified_user("del_author", role="member")
+    test_thread_id = None
+    test_comment_id = None
 
-    expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+    try:
+        # Seed thread with an active comment
+        cl = httpx.Client(base_url=GATEWAY_BASE_URL)
+        r_login = cl.post(
+            "/api/v1/auth/login",
+            json={"login": author["username"], "password": author["password"]},
+            headers={"X-CSRF-Token": author["csrf_token"]},
+        )
+        assert r_login.status_code == 200
 
-    # Login as devuser (author of Devuser Conflict Test Thread)
-    page.locator("#navbar button:text('Log In')").click()
-    page.fill("#login-identifier", "devuser")
-    page.fill("#login-password", "AdminPass123!")
-    page.click("#btn-login-submit")
-    expect(page.locator("#view-home")).to_be_visible()
+        cats = cl.get("/api/v1/categories").json()["items"]
+        cat_id = cats[0]["id"]
 
-    # Open thread with active comments
-    th_link = page.locator(".thread-title-link:has-text('Devuser Conflict Test Thread')").first
-    th_link.click()
-    expect(page.locator("#view-thread-detail")).to_be_visible()
+        r_th = cl.post(
+            "/api/v1/threads",
+            json={
+                "category_id": cat_id,
+                "title": f"Conflict Delete Thread {uuid.uuid4().hex[:6]}",
+                "body": "Thread created to test 409 conflict modal when deleting with comments.",
+            },
+            headers={"X-CSRF-Token": author["csrf_token"]},
+        )
+        assert r_th.status_code == 201
+        test_thread_id = r_th.json()["id"]
 
-    page.on("dialog", lambda dialog: dialog.accept())
-    page.click("#btn-detail-delete")
+        r_cm = cl.post(
+            f"/api/v1/threads/{test_thread_id}/comments",
+            json={"body": "Active comment that triggers HTTP 409 conflict on delete."},
+            headers={"X-CSRF-Token": author["csrf_token"]},
+        )
+        assert r_cm.status_code == 201
+        test_comment_id = r_cm.json()["id"]
 
-    # 409 Conflict modal
-    expect(page.locator("#conflict-modal")).to_be_visible()
-    expect(page.locator("#conflict-modal-message")).to_contain_text(
-        "Threads with active comments require moderator assistance to delete."
-    )
+        # Browser execution
+        page = browser_context.new_page()
+        login_user(page, author["username"], author["password"])
 
-    # Flag drawer trigger from modal
-    page.click("#btn-conflict-open-flag")
-    expect(page.locator("#conflict-modal")).not_to_be_visible()
-    expect(page.locator("#report-drawer")).to_have_class("drawer open")
+        page.locator(f".thread-title-link[data-id='{test_thread_id}']").click()
+        expect(page.locator("#view-thread-detail")).to_be_visible()
 
-    page.close()
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.click("#btn-detail-delete")
+
+        # 409 Conflict modal
+        expect(page.locator("#conflict-modal")).to_be_visible()
+        expect(page.locator("#conflict-modal-message")).to_contain_text(
+            "Threads with active comments require moderator assistance to delete."
+        )
+
+        # Flag drawer trigger from modal
+        page.click("#btn-conflict-open-flag")
+        expect(page.locator("#conflict-modal")).not_to_be_visible()
+        expect(page.locator("#report-drawer")).to_have_class("drawer open")
+        page.close()
+
+    finally:
+        if test_thread_id or test_comment_id:
+            subprocess.run(
+                [
+                    "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_content",
+                    "-c", f"DELETE FROM content.comments WHERE thread_id='{test_thread_id}'; DELETE FROM content.threads WHERE id='{test_thread_id}';",
+                ],
+                capture_output=True,
+            )
+        delete_user(author["user_id"], author["email"])
 
 
 def test_browser_search_debounced_query_and_reset(browser_context):
     """Verify debounced search, sequence token query execution, and reset on blank input."""
+    seed = create_seed_thread(
+        f"Test Debounced Search Topic {uuid.uuid4().hex[:6]}",
+        wait_for_search_q="test",
+    )
     page = browser_context.new_page()
-    page.goto("/")
+    try:
+        page.goto("/")
 
-    expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+        expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
 
-    search_input = page.locator("#feed-search-input")
-    expect(search_input).to_be_visible()
+        search_input = page.locator("#feed-search-input")
+        expect(search_input).to_be_visible()
 
-    # Query with debounce
-    search_input.fill("test")
-    page.wait_for_timeout(500)
-    expect(page.locator(".thread-card .thread-title-link").first).to_be_visible()
+        # Query with debounce
+        search_input.fill("test")
+        page.wait_for_timeout(500)
+        expect(page.locator(".thread-card .thread-title-link").first).to_be_visible()
 
-    # Clear query
-    search_input.fill("")
-    page.wait_for_timeout(100)
-    expect(page.locator(".thread-card .thread-title-link").first).to_be_visible()
+        # Clear query
+        search_input.fill("")
+        page.wait_for_timeout(100)
+        expect(page.locator(".thread-card .thread-title-link").first).to_be_visible()
 
-    page.close()
+        page.close()
+    finally:
+        cleanup_seed_thread(seed)
 
 
 def test_browser_advanced_xss_sanitization_matrix(browser_context):
@@ -928,85 +1484,84 @@ def test_browser_image_upload_and_thread_attachment_journey(browser_context):
 
     unique_suffix = uuid.uuid4().hex[:6]
     username = f"imgauthor_{unique_suffix}"
-    email = "tester@example.test"
+    email = f"{username}@example.test"
     password = "SecurePassword123!"
 
     import subprocess
 
-    subprocess.run(
-        [
-            "docker",
-            "exec",
-            "forum_postgres",
-            "psql",
-            "-U",
-            "forum_admin",
-            "-d",
-            "forum_users",
-            "-c",
-            f"DELETE FROM users.accounts WHERE email='{email}'; DELETE FROM users.pending_registrations WHERE email_normalized='{email}';",
-        ],
-        capture_output=True,
-    )
-
     page = browser_context.new_page()
-    page.goto("/")
+    try:
+        page.goto("/")
 
-    # 1. Register & verify OTP
-    page.wait_for_selector("#navbar button:has-text('Sign Up')", timeout=10000)
-    page.locator("#navbar button:has-text('Sign Up')").click()
-    page.fill("#reg-username", username)
-    page.fill("#reg-email", email)
-    page.fill("#reg-password", password)
-    page.click("#btn-reg-submit")
+        # 1. Register & verify OTP
+        page.wait_for_selector("#navbar button:has-text('Sign Up')", timeout=10000)
+        page.locator("#navbar button:has-text('Sign Up')").click()
+        page.fill("#reg-username", username)
+        page.fill("#reg-email", email)
+        page.fill("#reg-password", password)
+        page.click("#btn-reg-submit")
 
-    otp = get_latest_otp_from_mailpit(email)
-    page.fill("#verify-otp-code", otp)
-    page.click("#btn-verify-submit")
+        otp = get_latest_otp_from_mailpit(email)
+        page.fill("#verify-otp-code", otp)
+        page.click("#btn-verify-submit")
 
-    # 2. Login
-    page.fill("#login-identifier", username)
-    page.fill("#login-password", password)
-    page.click("#btn-login-submit")
-    expect(page.locator("#global-alert")).to_contain_text(username)
+        # 2. Login
+        page.fill("#login-identifier", username)
+        page.fill("#login-password", password)
+        page.click("#btn-login-submit")
+        expect(page.locator("#global-alert")).to_contain_text(username)
 
-    # 3. Navigate to thread creator
-    page.click("#btn-create-thread-view")
-    expect(page.locator("#view-create-thread")).to_be_visible()
+        # 3. Navigate to thread creator
+        page.click("#btn-create-thread-view")
+        expect(page.locator("#view-create-thread")).to_be_visible()
 
-    # 4. Fill thread title and select category
-    page.fill("#thread-title", f"Architectural Overview with Blueprint {unique_suffix}")
-    page.select_option("#thread-category", index=0)
-    page.fill("#thread-content", "Initial technical specification description with detailed components.")
+        # 4. Fill thread title and select category
+        page.fill("#thread-title", f"Architectural Overview with Blueprint {unique_suffix}")
+        page.select_option("#thread-category", index=0)
+        page.fill("#thread-content", "Initial technical specification description with detailed components.")
 
-    # 5. Set up a valid 1x1 PNG file to upload (clean RGBA 1x1 PNG)
-    png_bytes = (
-        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
-        b"\x00\x00\x00\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82"
-    )
-    page.set_input_files(
-        "#thread-image-input",
-        {"name": "diagram.png", "mimeType": "image/png", "buffer": png_bytes},
-    )
+        # 5. Set up a valid 1x1 PNG file to upload (clean RGBA 1x1 PNG)
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+            b"\x00\x00\x00\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        page.set_input_files(
+            "#thread-image-input",
+            {"name": "diagram.png", "mimeType": "image/png", "buffer": png_bytes},
+        )
 
-    # 6. Click upload attachment
-    page.click("#btn-upload-image")
-    expect(page.locator("#global-alert")).to_contain_text("attached to markdown")
-    expect(page.locator("#thread-attachments-list")).to_contain_text("IMG:")
+        # 6. Click upload attachment
+        page.click("#btn-upload-image")
+        expect(page.locator("#global-alert")).to_contain_text("attached to markdown")
+        expect(page.locator("#thread-attachments-list")).to_contain_text("IMG:")
 
-    # Verify markdown inserted into body
-    body_val = page.locator("#thread-content").input_value()
-    assert "/api/v1/uploads/images/" in body_val
+        # Verify markdown inserted into body
+        body_val = page.locator("#thread-content").input_value()
+        assert "/api/v1/uploads/images/" in body_val
 
-    # 7. Publish thread
-    page.click("#btn-submit-thread")
-    expect(page.locator("#global-alert")).to_contain_text("published successfully")
+        # 7. Publish thread
+        page.click("#btn-submit-thread")
+        expect(page.locator("#global-alert")).to_contain_text("published successfully")
 
-    # 8. Verify thread appears on home feed
-    expect(page.locator("#view-home")).to_be_visible()
-    expect(page.locator("#thread-container")).to_contain_text(f"Architectural Overview with Blueprint {unique_suffix}")
-
-    page.close()
+        # 8. Verify thread appears on home feed
+        expect(page.locator("#view-home")).to_be_visible()
+        expect(page.locator("#thread-container")).to_contain_text(f"Architectural Overview with Blueprint {unique_suffix}")
+        page.close()
+    finally:
+        subprocess.run(
+            [
+                "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_content",
+                "-c", f"DELETE FROM content.threads WHERE title='Architectural Overview with Blueprint {unique_suffix}';",
+            ],
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_users",
+                "-c", f"DELETE FROM users.accounts WHERE username='{username}'; DELETE FROM users.pending_registrations WHERE email_normalized='{email}';",
+            ],
+            capture_output=True,
+        )
 
 
 def test_browser_account_recovery_and_password_reset_journey(browser_context):
@@ -1027,137 +1582,625 @@ def test_browser_account_recovery_and_password_reset_journey(browser_context):
 
     unique_id = uuid.uuid4().hex[:6]
     username = f"recusr_{unique_id}"
-    email = "tester@example.test"
+    email = f"{username}@example.test"
     old_pwd = "InitialPassword123!"
     new_pwd = "RecoveredPassword456!"
 
     import subprocess
 
-    subprocess.run(
-        [
-            "docker",
-            "exec",
-            "forum_postgres",
-            "psql",
-            "-U",
-            "forum_admin",
-            "-d",
-            "forum_users",
-            "-c",
-            f"DELETE FROM users.accounts WHERE email='{email}'; DELETE FROM users.pending_registrations WHERE email_normalized='{email}';",
-        ],
-        capture_output=True,
-    )
+    try:
+        # 1. Register & Verify
+        page.goto(GATEWAY_BASE_URL)
+        page.wait_for_selector("#navbar button:has-text('Sign Up')", timeout=10000)
+        page.locator("#navbar button:has-text('Sign Up')").click()
+        expect(page.locator("#view-register")).to_be_visible()
 
-    # 1. Register & Verify
-    page.goto(GATEWAY_BASE_URL)
-    page.wait_for_selector("#navbar button:has-text('Sign Up')", timeout=10000)
-    page.locator("#navbar button:has-text('Sign Up')").click()
-    expect(page.locator("#view-register")).to_be_visible()
+        page.fill("#reg-username", username)
+        page.fill("#reg-email", email)
+        page.fill("#reg-password", old_pwd)
+        page.click("#btn-reg-submit")
 
-    page.fill("#reg-username", username)
-    page.fill("#reg-email", email)
-    page.fill("#reg-password", old_pwd)
-    page.click("#btn-reg-submit")
+        reg_otp = get_latest_otp_from_mailpit(email)
+        page.fill("#verify-otp-code", reg_otp)
+        page.click("#btn-verify-submit")
+        expect(page.locator("#global-alert")).to_contain_text("activated", ignore_case=True)
 
-    reg_otp = get_latest_otp_from_mailpit(email)
-    page.fill("#verify-otp-code", reg_otp)
-    page.click("#btn-verify-submit")
-    expect(page.locator("#global-alert")).to_contain_text("activated", ignore_case=True)
+        # 2. Arrives at Login view
+        expect(page.locator("#view-login")).to_be_visible()
 
-    # 2. Arrives at Login view
-    expect(page.locator("#view-login")).to_be_visible()
+        # 3. Click "// FORGOT PASSWORD?"
+        page.wait_for_selector("#btn-goto-recovery", timeout=5000)
+        page.click("#btn-goto-recovery")
+        expect(page.locator("#view-recovery-request")).to_be_visible()
 
-    # 3. Click "// FORGOT PASSWORD?"
-    page.wait_for_selector("#btn-goto-recovery", timeout=5000)
-    page.click("#btn-goto-recovery")
-    expect(page.locator("#view-recovery-request")).to_be_visible()
+        # 4. Fill recovery request form
+        page.fill("#recovery-email", email)
+        time_before_req = time.time()
+        page.click("#btn-recovery-request-submit")
 
-    # 4. Fill recovery request form
-    page.fill("#recovery-email", email)
-    time_before_req = time.time()
-    page.click("#btn-recovery-request-submit")
+        # 5. Verify advance to recovery verify view and obtain OTP from Mailpit
+        expect(page.locator("#view-recovery-verify")).to_be_visible()
+        recovery_otp = get_latest_otp_from_mailpit(email, after_timestamp=time_before_req)
+        assert len(recovery_otp) == 6
 
-    # 5. Verify advance to recovery verify view and obtain OTP from Mailpit
-    expect(page.locator("#view-recovery-verify")).to_be_visible()
-    recovery_otp = get_latest_otp_from_mailpit(email, after_timestamp=time_before_req)
-    assert len(recovery_otp) == 6
+        # 6. Fill recovery OTP
+        page.fill("#recovery-otp", recovery_otp)
+        page.click("#btn-recovery-verify-submit")
 
-    # 6. Fill recovery OTP
-    page.fill("#recovery-otp", recovery_otp)
-    page.click("#btn-recovery-verify-submit")
+        # 7. Verify advance to set new password view
+        expect(page.locator("#view-recovery-reset")).to_be_visible()
 
-    # 7. Verify advance to set new password view
-    expect(page.locator("#view-recovery-reset")).to_be_visible()
+        # 8. Test password mismatch validation
+        page.fill("#recovery-new-password", new_pwd)
+        page.fill("#recovery-confirm-password", "MismatchPassword789!")
+        page.click("#btn-recovery-reset-submit")
+        expect(page.locator("#recovery-reset-error")).to_be_visible()
+        expect(page.locator("#recovery-reset-error")).to_contain_text("do not match")
 
-    # 8. Test password mismatch validation
-    page.fill("#recovery-new-password", new_pwd)
-    page.fill("#recovery-confirm-password", "MismatchPassword789!")
-    page.click("#btn-recovery-reset-submit")
-    expect(page.locator("#recovery-reset-error")).to_be_visible()
-    expect(page.locator("#recovery-reset-error")).to_contain_text("do not match")
+        # 9. Correct confirmation and submit reset
+        page.fill("#recovery-confirm-password", new_pwd)
+        page.click("#btn-recovery-reset-submit")
 
-    # 9. Correct confirmation and submit reset
-    page.fill("#recovery-confirm-password", new_pwd)
-    page.click("#btn-recovery-reset-submit")
+        # 10. Verify success alert and redirected to view-login
+        expect(page.locator("#global-alert")).to_contain_text("Password successfully reset")
+        expect(page.locator("#view-login")).to_be_visible()
 
-    # 10. Verify success alert and redirected to view-login
-    expect(page.locator("#global-alert")).to_contain_text("Password successfully reset")
-    expect(page.locator("#view-login")).to_be_visible()
+        # 11. Verify old password fails login
+        page.fill("#login-identifier", username)
+        page.fill("#login-password", old_pwd)
+        page.click("#btn-login-submit")
+        expect(page.locator("#global-alert")).to_contain_text("Authentication failed")
 
-    # 11. Verify old password fails login
-    page.fill("#login-identifier", username)
-    page.fill("#login-password", old_pwd)
-    page.click("#btn-login-submit")
-    expect(page.locator("#global-alert")).to_contain_text("Authentication failed")
+        # 12. Verify new password successfully logs in
+        page.fill("#login-password", new_pwd)
+        page.click("#btn-login-submit")
+        expect(page.locator("#global-alert")).to_contain_text(f"Authenticated as {username}")
+        expect(page.locator("#view-home")).to_be_visible()
 
-    # 12. Verify new password successfully logs in
-    page.fill("#login-password", new_pwd)
-    page.click("#btn-login-submit")
-    expect(page.locator("#global-alert")).to_contain_text(f"Authenticated as {username}")
-    expect(page.locator("#view-home")).to_be_visible()
-
-    page.close()
+        page.close()
+    finally:
+        subprocess.run(
+            [
+                "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_users",
+                "-c", f"DELETE FROM users.accounts WHERE username='{username}'; DELETE FROM users.pending_registrations WHERE email_normalized='{email}';",
+            ],
+            capture_output=True,
+        )
 
 
 
 def test_browser_avatar_and_email_change_lifecycle(browser_context):
     """Scenario 16: Avatar & Email Change Lifecycle in Live Browser (Task 030).
-    1. Authenticate with devuser session.
+    1. Authenticate with dynamic member session.
     2. Navigate to view-profile and verify avatar UI components and initial state.
     3. Verify email change form inputs and client validation.
     4. Verify CSRF tokens and absence of sensitive tokens in localStorage/sessionStorage.
     """
+    user = create_verified_user("profile_u", role="member")
+
+    try:
+        page = browser_context.new_page()
+        page.goto(GATEWAY_BASE_URL)
+
+        login_user(page, user["username"], user["password"])
+
+        # Navigate to Profile view
+        page.locator("#navbar button:has-text('Profile')").click()
+        expect(page.locator("#view-profile")).to_be_visible()
+
+        # Verify avatar components
+        expect(page.locator("#avatar-preview-box")).to_be_visible()
+        expect(page.locator("#btn-upload-avatar")).to_be_visible()
+
+        # Verify email change components
+        expect(page.locator("#form-request-email-change")).to_be_visible()
+        expect(page.locator("#input-new-email")).to_be_visible()
+        expect(page.locator("#input-email-change-password")).to_be_visible()
+        expect(page.locator("#btn-submit-email-change")).to_be_visible()
+
+        # Verify zero secrets in storage
+        local_storage = page.evaluate("() => ({ ...localStorage })")
+        session_storage = page.evaluate("() => ({ ...sessionStorage })")
+        assert "token" not in str(local_storage).lower()
+        assert "otp" not in str(local_storage).lower()
+        assert "token" not in str(session_storage).lower()
+        assert "otp" not in str(session_storage).lower()
+
+        page.close()
+
+    finally:
+        delete_user(user["user_id"], user["email"])
+
+
+def test_browser_notification_center_and_target_navigation(browser_context):
+    """Verify notification inbox loading, mark all as read, and target navigation."""
+    import subprocess
+
+    import httpx
+
+    from tests.test_browser_e2e import GATEWAY_BASE_URL, get_latest_otp_from_mailpit, purge_mailpit
+
+    with httpx.Client(base_url="http://localhost:8001") as cl:
+        cl.post("/test/reset-rate-limiters", timeout=3.0)
+
+    u_name = f"notif_u_{uuid.uuid4().hex[:8]}"
+    u_email = f"{u_name}@example.test"
+    u_pass = f"P!{uuid.uuid4().hex[:10]}"
+
+    cl = httpx.Client(base_url=GATEWAY_BASE_URL)
+    r_csrf = cl.get("/api/v1/auth/csrf")
+    assert r_csrf.status_code == 200
+    csrf_tok = r_csrf.json()["csrf_token"]
+
+    purge_mailpit()
+    r_reg = cl.post(
+        "/api/v1/auth/register",
+        json={"username": u_name, "email": u_email, "password": u_pass},
+        headers={"X-CSRF-Token": csrf_tok},
+    )
+    assert r_reg.status_code == 202
+    otp = get_latest_otp_from_mailpit(u_email)
+
+    r_ver = cl.post(
+        "/api/v1/auth/register/verify",
+        json={"email": u_email, "otp": otp},
+        headers={"X-CSRF-Token": csrf_tok},
+    )
+    assert r_ver.status_code == 201
+    u_id = r_ver.json()["user"]["id"]
+
+    # Seed an upvote notification for an isolated target thread
+    target_title = f"UAT notification target {uuid.uuid4().hex[:6]}"
+    seed = create_seed_thread(target_title)
+    notif_id = str(uuid.uuid4())
+    subprocess.run(
+        [
+            "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_notifications",
+            "-c", f"""INSERT INTO notifications.items (id, recipient_id, actor_id, type, title, body, target_type, target_id, is_read, created_at)
+            VALUES ('{notif_id}', '{u_id}', '{u_id}', 'upvote', 'Thread Upvoted Notice', 'Someone upvoted your thread', 'thread', '{seed["thread_id"]}', false, now());"""
+        ],
+        capture_output=True,
+    )
+
     page = browser_context.new_page()
-    page.goto(GATEWAY_BASE_URL)
+    try:
+        page.goto("/")
+        expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+        page.locator("#navbar button:has-text('Log In')").click()
+        expect(page.locator("#view-login")).to_be_visible()
+        page.fill("#login-identifier", u_name)
+        page.fill("#login-password", u_pass)
+        page.click("#btn-login-submit")
+        expect(page.locator("#view-home")).to_be_visible()
 
-    # Login as devuser
-    page.locator("#navbar button:text('Log In')").click()
-    page.fill("#login-identifier", "devuser")
-    page.fill("#login-password", "AdminPass123!")
-    page.click("#btn-login-submit")
-    expect(page.locator("#view-home")).to_be_visible()
+        # Open notifications
+        notif_btn = page.locator("#navbar button:has-text('Notifications')")
+        expect(notif_btn).to_be_visible()
+        notif_btn.click()
+        expect(page.locator("#view-notifications")).to_be_visible()
 
-    # Navigate to Profile view
-    page.locator("#navbar button:has-text('Profile')").click()
-    expect(page.locator("#view-profile")).to_be_visible()
+        # Verify welcome and inserted notification
+        expect(page.locator("#notification-list")).to_be_visible()
+        row = page.locator(".notification-row:has-text('Thread Upvoted Notice')")
+        expect(row).to_be_visible()
 
-    # Verify avatar components
-    expect(page.locator("#avatar-preview-box")).to_be_visible()
-    expect(page.locator("#btn-upload-avatar")).to_be_visible()
+        # Target button navigation to thread
+        target_btn = row.locator("button.notification-target")
+        expect(target_btn).to_be_visible()
+        target_btn.click()
+        expect(page.locator("#view-thread-detail")).to_be_visible()
+        expect(page.locator("#thread-detail-container h1")).to_contain_text(target_title)
 
-    # Verify email change components
-    expect(page.locator("#form-request-email-change")).to_be_visible()
-    expect(page.locator("#input-new-email")).to_be_visible()
-    expect(page.locator("#input-email-change-password")).to_be_visible()
-    expect(page.locator("#btn-submit-email-change")).to_be_visible()
+        # Return to notifications and mark all read
+        page.locator("#navbar button:has-text('Notifications')").click()
+        expect(page.locator("#view-notifications")).to_be_visible()
+        page.locator("#btn-mark-all-notifications").click()
+        expect(page.locator("#global-alert-text")).to_contain_text("All notifications marked as read")
 
-    # Verify zero secrets in storage
-    local_storage = page.evaluate("() => ({ ...localStorage })")
-    session_storage = page.evaluate("() => ({ ...sessionStorage })")
-    assert "token" not in str(local_storage).lower()
-    assert "otp" not in str(local_storage).lower()
-    assert "token" not in str(session_storage).lower()
-    assert "otp" not in str(session_storage).lower()
+    finally:
+        page.close()
+        subprocess.run(
+            ["docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_notifications",
+             "-c", f"DELETE FROM notifications.items WHERE id='{notif_id}'; DELETE FROM notifications.preferences WHERE user_id='{u_id}';"],
+            capture_output=True,
+        )
+        subprocess.run(
+            ["docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_users",
+             "-c", f"DELETE FROM users.accounts WHERE id='{u_id}'; DELETE FROM users.pending_registrations WHERE email_normalized='{u_email}';"],
+            capture_output=True,
+        )
+        cleanup_seed_thread(seed)
 
-    page.close()
+
+def test_browser_theme_profile_and_category_journey(browser_context):
+    """Verify theme switching, profile update persistence, public author profile, and category navigation."""
+    import subprocess
+
+    import httpx
+
+    from tests.test_browser_e2e import GATEWAY_BASE_URL, get_latest_otp_from_mailpit, purge_mailpit
+
+    with httpx.Client(base_url="http://localhost:8001") as cl:
+        cl.post("/test/reset-rate-limiters", timeout=3.0)
+
+    u_name = f"prof_u_{uuid.uuid4().hex[:8]}"
+    u_email = f"{u_name}@example.test"
+    u_pass = f"P!{uuid.uuid4().hex[:10]}"
+
+    cl = httpx.Client(base_url=GATEWAY_BASE_URL)
+    r_csrf = cl.get("/api/v1/auth/csrf")
+    assert r_csrf.status_code == 200
+    csrf_tok = r_csrf.json()["csrf_token"]
+
+    purge_mailpit()
+    r_reg = cl.post(
+        "/api/v1/auth/register",
+        json={"username": u_name, "email": u_email, "password": u_pass},
+        headers={"X-CSRF-Token": csrf_tok},
+    )
+    assert r_reg.status_code == 202
+    otp = get_latest_otp_from_mailpit(u_email)
+
+    r_ver = cl.post(
+        "/api/v1/auth/register/verify",
+        json={"email": u_email, "otp": otp},
+        headers={"X-CSRF-Token": csrf_tok},
+    )
+    assert r_ver.status_code == 201
+    u_id = r_ver.json()["user"]["id"]
+
+    seed = create_seed_thread(
+        f"UAT Category Journey {uuid.uuid4().hex[:6]}",
+        wait_for_search_q="UAT",
+    )
+
+    page = browser_context.new_page()
+    try:
+        # 1. Theme toggle and persistence
+        page.goto("/")
+        expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+        theme_select = page.locator("#theme-select")
+        expect(theme_select).to_be_visible()
+
+        theme_select.select_option("light")
+        page.wait_for_timeout(300)
+        assert page.evaluate("() => document.documentElement.dataset.theme") == "light"
+        page.reload()
+        expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+        assert page.evaluate("() => document.documentElement.dataset.theme") == "light"
+
+        # 2. Login and profile editing
+        page.locator("#navbar button:has-text('Log In')").click()
+        expect(page.locator("#view-login")).to_be_visible()
+        page.fill("#login-identifier", u_name)
+        page.fill("#login-password", u_pass)
+        page.click("#btn-login-submit")
+        expect(page.locator("#view-home")).to_be_visible()
+
+        page.locator("#navbar button:has-text('Profile')").click()
+        expect(page.locator("#view-profile")).to_be_visible()
+        expect(page.locator("#profile-details")).to_contain_text("ACCOUNT_ID:")
+
+        new_display = f"Custom {uuid.uuid4().hex[:4]}"
+        new_bio = "Automated test bio for browser profile validation."
+        page.fill("#profile-display-name", new_display)
+        page.fill("#profile-bio", new_bio)
+        page.click("#form-edit-profile button[type='submit']")
+
+        expect(page.locator("#global-alert-text")).to_contain_text("Profile updated successfully")
+        page.reload()
+        page.locator("#navbar button:has-text('Profile')").click()
+        expect(page.locator("#view-profile")).to_be_visible()
+        expect(page.locator("#profile-details")).to_contain_text(new_display)
+        expect(page.locator("#profile-details")).to_contain_text(new_bio)
+
+        # 3. Public author profile navigation
+        page.locator("#navbar button:has-text('DISCUSSIONS')").click()
+        expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+        page.wait_for_selector(".thread-card", timeout=5000)
+        page.locator(".author-profile-link").first.click()
+        expect(page.locator("#view-public-profile")).to_be_visible()
+        expect(page.locator("#public-profile-content h2")).to_be_visible()
+        page.locator("#btn-public-profile-back").click()
+        expect(page.locator("#view-home")).to_be_visible()
+
+        # 4. Category detail navigation
+        page.locator(".category-detail-link").first.click()
+        expect(page.locator("#view-category-detail")).to_be_visible()
+        expect(page.locator("#category-detail-content h2")).to_be_visible()
+        page.locator("#btn-category-detail-back").click()
+        expect(page.locator("#view-home")).to_be_visible()
+
+        # 5. Search suggestions
+        search_input = page.locator("#feed-search-input")
+        expect(search_input).to_be_visible()
+        search_input.fill("UAT")
+        page.wait_for_timeout(400)
+        suggestions = page.locator("#search-suggestions")
+        expect(suggestions).to_be_visible()
+        suggestion_item = suggestions.locator(".search-suggestion").first
+        expect(suggestion_item).to_be_visible()
+        suggestion_item.click()
+        expect(suggestions).not_to_be_visible()
+
+    finally:
+        page.close()
+        subprocess.run(
+            ["docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_users",
+             "-c", f"DELETE FROM users.accounts WHERE id='{u_id}'; DELETE FROM users.pending_registrations WHERE email_normalized='{u_email}';"],
+            capture_output=True,
+        )
+        cleanup_seed_thread(seed)
+
+
+def test_browser_responsive_layout_and_accessibility_polish(browser_context):
+    """Verify responsive viewport behavior, active nav state, keyboard dismissal, and a11y labels (Task 033.8)."""
+    seed = create_seed_thread(f"Responsive Layout Polish {uuid.uuid4().hex[:6]}")
+    page = browser_context.new_page()
+
+    try:
+        # 1. Desktop baseline (1280x800)
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.goto("/")
+        expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+
+        # Active nav indication
+        home_btn = page.locator("#navbar button[data-view='view-home']")
+        expect(home_btn).to_be_visible()
+        expect(home_btn).to_have_class(re.compile(r"active-nav"))
+        expect(home_btn).to_have_attribute("aria-current", "page")
+
+        # Accessible names on symbolic controls
+        expect(page.locator(".vote-up-btn").first).to_have_attribute("aria-label", "Upvote thread")
+        expect(page.locator(".vote-down-btn").first).to_have_attribute("aria-label", "Downvote thread")
+        expect(page.locator("#feed-search-input")).to_have_attribute("aria-label", "Search discussions")
+        expect(page.locator("#global-alert-close")).to_have_attribute("aria-label", "Dismiss notification")
+        expect(page.locator("#btn-close-report-drawer")).to_have_attribute("aria-label", "Close report drawer")
+
+        # 2. Keyboard Escape dismissal for modal & drawer overlays
+        page.evaluate("window.showConflictModal ? window.showConflictModal('Test conflict message', 'target-uuid') : null")
+        conflict_modal = page.locator("#conflict-modal")
+        expect(conflict_modal).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(conflict_modal).not_to_be_visible()
+
+        # Open report drawer directly via DOM class
+        page.evaluate("() => document.getElementById('report-drawer').classList.add('open')")
+        report_drawer = page.locator("#report-drawer")
+        expect(report_drawer).to_have_class(re.compile(r"open"))
+        page.keyboard.press("Escape")
+        expect(report_drawer).not_to_have_class(re.compile(r"open"))
+
+        # 3. Mobile viewport (375x667)
+        page.set_viewport_size({"width": 375, "height": 667})
+        page.wait_for_timeout(200)
+        expect(page.locator("h2:text('Community Discussions')")).to_be_visible()
+
+        # Brand tag hidden on mobile
+        brand_tag = page.locator(".brand-tag")
+        expect(brand_tag).not_to_be_visible()
+
+        # Verify zero horizontal scroll breakout
+        scroll_width = page.evaluate("() => document.documentElement.scrollWidth")
+        client_width = page.evaluate("() => document.documentElement.clientWidth")
+        assert scroll_width <= client_width + 1, f"Horizontal page overflow detected: {scroll_width} > {client_width}"
+
+        # 4. Tablet viewport (768x1024)
+        page.set_viewport_size({"width": 768, "height": 1024})
+        page.wait_for_timeout(200)
+        feed_layout = page.locator(".feed-layout")
+        expect(feed_layout).to_be_visible()
+        grid_cols = page.evaluate("() => window.getComputedStyle(document.querySelector('.feed-layout')).gridTemplateColumns.split(' ').length")
+        assert grid_cols == 1, f"Feed layout expected single column on tablet, got {grid_cols}"
+
+        page.close()
+    finally:
+        cleanup_seed_thread(seed)
+
+
+def test_browser_thread_creation_validation_and_feedback(browser_context):
+    """Scenario 24 (Task 033.8.1): Thread creation validation constraints and actionable feedback.
+
+    Verifies:
+    1. Title shorter than 10 characters rejected before API request.
+    2. Title of exactly 10 characters accepted by client-side length validation.
+    3. Title of exactly 150 characters accepted by client-side length validation.
+    4. Title longer than 150 characters blocked by maxlength="150".
+    5. Body shorter than 20 characters rejected before API request.
+    6. Body of exactly 20 characters accepted by client-side length validation.
+    7. Valid title and body successfully published with valid category and authenticated session.
+    8. Simulated backend 422 produces actionable field-level feedback without clearing user input.
+    9. Unmapped/unexpected validation error shape falls back safely to general message without crashing.
+    10. Thread editing validation constraints remain intact (minlength=10, maxlength=150, minlength=20).
+    """
+    user = create_verified_user(prefix="thrval")
+    page = browser_context.new_page()
+
+    valid_title = f"Validation E2E Topic {uuid.uuid4().hex[:6]}"
+    valid_body = "This is a completely valid thread specification with more than twenty characters."
+
+    try:
+        login_user(page, user["username"], user["password"])
+
+        # Open thread creation view
+        new_thread_btn = page.locator("#btn-create-thread-view")
+        expect(new_thread_btn).to_be_visible()
+        new_thread_btn.click()
+        expect(page.locator("#view-create-thread")).to_be_visible()
+
+        title_input = page.locator("#thread-title")
+        content_input = page.locator("#thread-content")
+        cat_select = page.locator("#thread-category")
+        title_counter = page.locator("#title-char-counter")
+        submit_btn = page.locator("#btn-submit-thread")
+
+        expect(title_counter).to_have_text("0 / 150")
+        expect(title_input).to_have_attribute("minlength", "10")
+        expect(title_input).to_have_attribute("maxlength", "150")
+        expect(content_input).to_have_attribute("minlength", "20")
+
+        # Wait for categories to populate in select
+        expect(cat_select.locator("option")).not_to_have_count(0)
+
+        # Track POST requests to /api/v1/threads
+        api_requests = []
+
+        def handle_route(route):
+            if route.request.method == "POST":
+                api_requests.append(route.request.post_data_json)
+            route.continue_()
+
+        page.route("**/api/v1/threads", handle_route)
+
+        # 1. Title shorter than 10 chars rejected before API request
+        title_input.fill("123456789")  # 9 chars
+        expect(title_counter).to_have_text("9 / 150")
+        content_input.fill("Valid content body exceeding twenty characters.")
+        submit_btn.click()
+
+        # No network request dispatched to /api/v1/threads
+        assert len(api_requests) == 0, "Expected zero API calls for title < 10 chars"
+        is_title_valid = page.eval_on_selector("#thread-title", "el => el.checkValidity()")
+        assert is_title_valid is False, "Expected title checkValidity() to be False for 9 chars"
+
+        # 2. Title of exactly 10 characters passes client validation
+        title_input.fill("1234567890")  # exactly 10 chars
+        expect(title_counter).to_have_text("10 / 150")
+        is_title_valid_10 = page.eval_on_selector("#thread-title", "el => el.checkValidity()")
+        assert is_title_valid_10 is True, "Expected title checkValidity() to be True for 10 chars"
+
+        # 3. Title of exactly 150 characters passes client validation
+        title_150 = "T" * 150
+        title_input.fill(title_150)
+        expect(title_counter).to_have_text("150 / 150")
+        is_title_valid_150 = page.eval_on_selector("#thread-title", "el => el.checkValidity()")
+        assert is_title_valid_150 is True, "Expected title checkValidity() to be True for 150 chars"
+
+        # 4. Title longer than 150 chars blocked by maxlength
+        title_input.focus()
+        page.keyboard.type("EXTRA_CHARS")
+        current_len = page.evaluate("() => document.getElementById('thread-title').value.length")
+        assert current_len == 150, f"Expected title length capped at 150, got {current_len}"
+        expect(title_counter).to_have_text("150 / 150")
+
+        # 5. Body shorter than 20 characters rejected before API request
+        title_input.fill("Valid Title For Test")  # 20 chars
+        content_input.fill("1234567890123456789")  # 19 chars
+        submit_btn.click()
+        assert len(api_requests) == 0, "Expected zero API calls for body < 20 chars"
+        is_body_valid = page.eval_on_selector("#thread-content", "el => el.checkValidity()")
+        assert is_body_valid is False, "Expected body checkValidity() to be False for 19 chars"
+
+        # 6. Body of exactly 20 characters passes client validation
+        content_input.fill("12345678901234567890")  # 20 chars
+        is_body_valid_20 = page.eval_on_selector("#thread-content", "el => el.checkValidity()")
+        assert is_body_valid_20 is True, "Expected body checkValidity() to be True for 20 chars"
+
+        # 7. Valid thread submissions successfully publish with valid category & session
+        title_input.fill(valid_title)
+        content_input.fill(valid_body)
+
+        submit_btn.click()
+
+        # Wait for redirect to home and success alert
+        alert = page.locator("#global-alert")
+        expect(alert).to_be_visible()
+        assert "thread published" in alert.inner_text().lower()
+        expect(page.locator("#view-home")).to_be_visible()
+        assert len(api_requests) == 1, "Expected 1 API request for valid submission"
+
+        # Unroute before simulation tests
+        page.unroute("**/api/v1/threads")
+
+        # 8. Simulated backend 422 produces actionable field-specific feedback without clearing inputs
+        new_thread_btn.click()
+        expect(page.locator("#view-create-thread")).to_be_visible()
+
+        sim_title = f"Simulated 422 Title {uuid.uuid4().hex[:6]}"
+        sim_body = "Body content that triggers backend custom policy validation error."
+        title_input.fill(sim_title)
+        content_input.fill(sim_body)
+
+        def mock_422_field_error(route):
+            if route.request.method == "POST":
+                route.fulfill(
+                    status=422,
+                    content_type="application/json",
+                    body='{"error": {"code": "VALIDATION_ERROR", "message": "Request schema validation failed", "details": [{"field": "title", "reason": "Title contains prohibited architectural terminology."}]}}',
+                )
+            else:
+                route.continue_()
+
+        page.route("**/api/v1/threads", mock_422_field_error)
+        submit_btn.click()
+
+        # Field error container visible with backend reason
+        title_error = page.locator("#thread-title-error")
+        expect(title_error).to_be_visible()
+        expect(title_error).to_contain_text("Title contains prohibited architectural terminology.")
+
+        # Input values preserved!
+        expect(title_input).to_have_value(sim_title)
+        expect(content_input).to_have_value(sim_body)
+
+        # Modifying title removes stale error
+        page.unroute("**/api/v1/threads")
+        title_input.fill(sim_title + " edit")
+        expect(title_error).not_to_be_visible()
+
+        # 9. Unmapped validation errors display fallback form-level error banner without crashing
+        def mock_422_unmapped_error(route):
+            if route.request.method == "POST":
+                route.fulfill(
+                    status=422,
+                    content_type="application/json",
+                    body='{"error": {"code": "VALIDATION_ERROR", "message": "Global submission quota reached for IP address", "details": "Unexpected unmapped string error"}}',
+                )
+            else:
+                route.continue_()
+
+        page.route("**/api/v1/threads", mock_422_unmapped_error)
+        submit_btn.click()
+
+        form_error = page.locator("#create-thread-form-error")
+        expect(form_error).to_be_visible()
+        expect(form_error).to_contain_text("Unexpected unmapped string error")
+
+        # Input values still preserved!
+        expect(content_input).to_have_value(sim_body)
+
+        page.unroute("**/api/v1/threads")
+
+        # 10. Thread edit validation constraints remain intact in client logic
+        # Cancel create thread, navigate to home and open the previously created thread
+        page.locator("#btn-cancel-create-thread").click()
+        expect(page.locator("#view-home")).to_be_visible()
+
+        thread_link = page.locator(f".thread-title-link:has-text('{valid_title}')")
+        expect(thread_link).to_be_visible()
+        thread_link.click()
+
+        expect(page.locator("#view-thread-detail")).to_be_visible()
+        edit_btn = page.locator("#btn-detail-edit")
+        expect(edit_btn).to_be_visible()
+        edit_btn.click()
+
+        edit_form = page.locator("#form-edit-thread")
+        expect(edit_form).to_be_visible()
+        edit_title = page.locator("#edit-thread-title")
+        edit_body = page.locator("#edit-thread-body")
+
+        expect(edit_title).to_have_attribute("minlength", "10")
+        expect(edit_title).to_have_attribute("maxlength", "150")
+        expect(edit_body).to_have_attribute("minlength", "20")
+
+    finally:
+        subprocess.run(
+            [
+                "docker", "exec", "forum_postgres", "psql", "-U", "forum_admin", "-d", "forum_content",
+                "-c", f"DELETE FROM content.threads WHERE author_id='{user['user_id']}';",
+            ],
+            capture_output=True,
+        )
+        delete_user(user["user_id"], user["email"])
+        page.close()

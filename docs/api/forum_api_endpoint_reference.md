@@ -8,6 +8,12 @@
 
 **Runtime status:** not runtime-verified for this document. Statements below are derived from source code, canonical contracts, and repository tests; no container, database, or endpoint was started, rebuilt, migrated, or invoked.
 
+## Vote read-state extension
+
+The canonical contract now includes authenticated `GET /threads/{thread_id}/vote` and `GET /comments/{comment_id}/vote` operations owned by Interaction Service. Each returns the public aggregate `score` and only the requesting user's `my_vote`, whose value is `1`, `-1`, or `null`. The operations use the existing Gateway vote-route precedence and do not cross database boundaries.
+
+The moderation claim operation is `PATCH /moderation/reports/{report_id}/review`, matching the implemented Moderation Service handler and frontend client. It is now represented in the canonical OpenAPI contract as `claimModerationReport`.
+
 ---
 
 ## 1. Scope and reading guide

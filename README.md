@@ -310,3 +310,19 @@ ruff format --check .
 ```bash
 pytest -v
 ```
+
+### Frontend UX validation
+
+The frontend is served from `frontend/` by the API Gateway. The Task 032 audit artifacts document the endpoint-to-UI disposition, safe error vocabulary, theme behavior, and validation limitations:
+
+- `task_032_frontend_ux_audit.md`
+- `task_032_endpoint_ui_coverage.md`
+- `task_032_error_message_mapping.md`
+- `task_032_validation_report.md`
+
+Run JavaScript syntax checks with:
+
+```bash
+node --check frontend/src/api.js
+node --check frontend/src/app.js
+```

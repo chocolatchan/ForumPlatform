@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -53,10 +54,18 @@ def test_verification_script_is_executable_and_syntax_valid() -> None:
 def test_guard_script_has_narrow_destination_rules() -> None:
     script = GUARD_PATH.read_text(encoding="utf-8")
 
-    assert 'SMTP_GUARD_ALLOWED_HOST="${SMTP_GUARD_ALLOWED_HOST:-mailpit}"' in script
-    assert 'SMTP_GUARD_ALLOWED_PORT="${SMTP_GUARD_ALLOWED_PORT:-1025}"' in script
-    assert 'SMTP_GUARD_PORTS="${SMTP_GUARD_PORTS:-25 465 587 1025 2525}"' in script
-    assert "REJECT --reject-with tcp-reset" in script
+    assert 'SMTP_GUARD_ALLOWED_HOST="mailpit"' in script
+    assert 'SMTP_GUARD_ALLOWED_PORT="1025"' in script
+    assert "SMTP_GUARD_PORTS" not in script
+    assert "REJECT --reject-with icmp-port-unreachable" in script
+    assert 'if [ "$family" = "ipv4" ]; then' in script
+    assert '"$ipt_bin" -A "$SMTP_GUARD_CHAIN" -j REJECT' in script
+    assert "10.0.0.0/8" in script
+    assert "192.168.0.0/16" in script
+    assert "fc00::/7" in script
+    assert "fe80::/10" in script
+    assert "IPv4-only Mailpit endpoint is valid" in script
+    assert "allowed SMTP host has no IPv6 address" not in script
     assert "ip6tables" in script
     assert "setpriv" in script
     assert "--bounding-set=-net_admin" in script
@@ -72,6 +81,25 @@ def test_guard_rules_do_not_use_application_smtp_host() -> None:
     assert 'resolve_ipv6 "$SMTP_HOST"' not in script
     assert 'SMTP_GUARD_ALLOWED_HOST="${SMTP_HOST' not in script
     assert 'SMTP_GUARD_ALLOWED_PORT="${SMTP_PORT' not in script
+
+
+def test_protected_guard_policy_is_not_environment_overridable() -> None:
+    script = GUARD_PATH.read_text(encoding="utf-8")
+    assert not re.search(r'^SMTP_GUARD_ALLOWED_HOST="\$\{', script, re.MULTILINE)
+    assert not re.search(r'^SMTP_GUARD_ALLOWED_PORT="\$\{', script, re.MULTILINE)
+    assert not re.search(r"^SMTP_GUARD_PORTS=", script, re.MULTILINE)
+    email_environment = _compose()["x-email-environment"]
+    assert "SMTP_GUARD_ALLOWED_HOST" not in email_environment
+    assert "SMTP_GUARD_ALLOWED_PORT" not in email_environment
+    assert "SMTP_GUARD_PORTS" not in email_environment
+
+
+def test_guard_does_not_blanket_allow_established_external_traffic() -> None:
+    script = GUARD_PATH.read_text(encoding="utf-8")
+    assert "--ctstate ESTABLISHED,RELATED -j RETURN" not in script
+    assert "Default deny" in script
+    assert 'if ! "$ipt_bin" -C OUTPUT -j "$SMTP_GUARD_CHAIN"' in script
+    assert '"$ipt_bin" -C OUTPUT -j "$SMTP_GUARD_CHAIN"' in script
 
 
 def test_image_contains_iptables_and_capability_drop_tool() -> None:

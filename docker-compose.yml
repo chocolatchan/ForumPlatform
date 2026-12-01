@@ -11,9 +11,6 @@ x-email-environment: &email-environment
   SMTP_USE_TLS: ${DEV_SMTP_USE_TLS:-false}
   SMTP_STARTTLS: ${DEV_SMTP_STARTTLS:-false}
   EMAIL_FROM: ${EMAIL_FROM:-noreply@forumplatform.local}
-  SMTP_GUARD_ALLOWED_HOST: ${SMTP_GUARD_ALLOWED_HOST:-mailpit}
-  SMTP_GUARD_ALLOWED_PORT: ${SMTP_GUARD_ALLOWED_PORT:-1025}
-  SMTP_GUARD_PORTS: ${SMTP_GUARD_PORTS:-25 465 587 1025 2525}
 
 services:
   postgres:

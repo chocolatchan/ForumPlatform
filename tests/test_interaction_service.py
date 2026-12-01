@@ -225,6 +225,12 @@ async def test_thread_and_comment_voting_lifecycle():
         assert data1["score"] == 1
         assert data1["reputation_delta"] == 5
 
+        # Read state is scoped to the authenticated voter and includes aggregate score.
+        read_v1 = await client.get(f"/threads/{thread_id}/vote")
+        assert read_v1.status_code == 200
+        assert read_v1.json()["my_vote"] == 1
+        assert read_v1.json()["score"] == 1
+
         # Check target author's reputation
         client.cookies.clear()
         res_rep = await client.get(f"/users/{author_id}/reputation")
@@ -285,6 +291,10 @@ async def test_thread_and_comment_voting_lifecycle():
         assert cdata["target_type"] == "comment"
         assert cdata["target_id"] == str(comment_id)
         assert cdata["score"] == 1
+        read_comment = await client.get(f"/comments/{comment_id}/vote")
+        assert read_comment.status_code == 200
+        assert read_comment.json()["my_vote"] == 1
+        assert read_comment.json()["score"] == 1
 
         # 7. Validation error on invalid vote value (e.g., 2)
         res_val = await client.put(

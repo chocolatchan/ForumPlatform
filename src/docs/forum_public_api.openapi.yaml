@@ -1150,6 +1150,21 @@ paths:
   /threads/{thread_id}/vote:
     parameters:
       - $ref: '#/components/parameters/ThreadId'
+    get:
+      tags: [Interactions]
+      summary: Get current user's thread vote and aggregate score
+      operationId: getThreadVote
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Current vote state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoteStateResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
     put:
       tags: [Interactions]
       summary: Vote on thread
@@ -1186,6 +1201,21 @@ paths:
         schema:
           type: string
           format: uuid
+    get:
+      tags: [Interactions]
+      summary: Get current user's comment vote and aggregate score
+      operationId: getCommentVote
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Current vote state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VoteStateResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
     put:
       tags: [Interactions]
       summary: Vote on comment
@@ -1440,6 +1470,29 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Moderation]
+      summary: Claim pending report for review (Moderator)
+      operationId: claimModerationReport
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200':
+          description: Report claimed for review
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Report'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /moderation/reports/{report_id}/actions:
     parameters:
@@ -2127,6 +2180,23 @@ components:
         score:
           type: integer
         reputation_delta:
+          type: integer
+
+    VoteStateResponse:
+      type: object
+      required: [target_type, target_id, my_vote, score]
+      properties:
+        target_type:
+          type: string
+          enum: [thread, comment]
+        target_id:
+          type: string
+          format: uuid
+        my_vote:
+          type: integer
+          nullable: true
+          enum: [-1, 1, null]
+        score:
           type: integer
 
     CreateReportRequest:

@@ -75,7 +75,7 @@ export function showAlert(type, message, durationMs = 6000) {
     alertTimeout = null;
   }
   alertBox.className = `alert ${type}`;
-  alertText.textContent = `[${type.toUpperCase()}] ${message}`;
+  alertText.textContent = message;
   alertBox.style.display = "flex";
 
   if (durationMs > 0) {
@@ -85,6 +85,27 @@ export function showAlert(type, message, durationMs = 6000) {
     }, durationMs);
   }
 }
+
+// Theme preference is deliberately independent from authentication and is applied
+// before first paint by index.html. This keeps the control usable on every screen.
+const themeSelect = document.getElementById("theme-select");
+function applyThemePreference(choice) {
+  const safeChoice = ["system", "light", "dark"].includes(choice) ? choice : "system";
+  const resolved = safeChoice === "system"
+    ? (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
+    : safeChoice;
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themePreference = safeChoice;
+  localStorage.setItem("forum-theme", safeChoice);
+  if (themeSelect) themeSelect.value = safeChoice;
+}
+if (themeSelect) {
+  themeSelect.value = document.documentElement.dataset.themePreference || "system";
+  themeSelect.addEventListener("change", () => applyThemePreference(themeSelect.value));
+}
+window.matchMedia("(prefers-color-scheme: light)").addEventListener?.("change", () => {
+  if ((localStorage.getItem("forum-theme") || "system") === "system") applyThemePreference("system");
+});
 
 export function hideAlert() {
   if (alertTimeout) {
@@ -120,28 +141,86 @@ export function navigateTo(viewId, preserveAlert = false) {
     }
   });
 
+  // Highlight active navigation button and set a11y page attribute
+  const navButtons = navContainer?.querySelectorAll("button[data-view]");
+  if (navButtons) {
+    navButtons.forEach((btn) => {
+      const isActive = btn.dataset.view === viewId;
+      btn.classList.toggle("active-nav", isActive);
+      if (isActive) {
+        btn.setAttribute("aria-current", "page");
+      } else {
+        btn.removeAttribute("aria-current");
+      }
+    });
+  }
+
   // Load view-specific data
   if (viewId === "view-home") {
     loadCategories();
     loadThreads();
   } else if (viewId === "view-profile") {
     loadProfileDetails();
+  } else if (viewId === "view-public-profile") {
+    loadPublicProfile(navigateTo.publicProfileId);
+  } else if (viewId === "view-category-detail") {
+    loadCategoryDetail(navigateTo.categoryId);
   } else if (viewId === "view-create-thread") {
+    clearThreadFormErrors();
     loadCategoriesForThreadCreation();
+  } else if (viewId === "view-notifications") {
+    loadNotifications();
   } else if (viewId === "view-admin") {
     loadAdminDashboard();
   }
 }
+
+function openPublicProfile(userId) {
+  if (!/^[0-9a-f-]{36}$/i.test(userId || "")) return;
+  navigateTo.publicProfileId = userId;
+  navigateTo("view-public-profile");
+}
+
+async function loadPublicProfile(userId) {
+  const target = document.getElementById("public-profile-content");
+  if (!target) return;
+  target.textContent = "Loading profile…";
+  const result = await api.getUserProfile(userId);
+  if (!result.ok) { target.textContent = result.error?.message || "This profile could not be loaded."; return; }
+  const profile = result.data;
+  target.innerHTML = `<h2>${escapeHtml(profile.display_name || profile.username)}</h2><p class="muted">@${escapeHtml(profile.username)}</p><p style="margin-top:1rem;">${escapeHtml(profile.bio || "No biography provided.")}</p><span class="token token-${escapeHtml(profile.role)}">${escapeHtml(profile.role)}</span>`;
+}
+
+function openCategoryDetail(categoryId) {
+  if (!/^[0-9a-f-]{36}$/i.test(categoryId || "")) return;
+  navigateTo.categoryId = categoryId;
+  navigateTo("view-category-detail");
+}
+
+async function loadCategoryDetail(categoryId) {
+  const target = document.getElementById("category-detail-content");
+  if (!target) return;
+  target.textContent = "Loading category…";
+  const result = await api.getCategory(categoryId);
+  if (!result.ok) { target.textContent = result.error?.message || "This category could not be loaded."; return; }
+  const category = result.data;
+  target.innerHTML = `<h2>${escapeHtml(category.name)}</h2><p class="muted">#${escapeHtml(category.slug)}</p><p style="margin-top:1rem;">${escapeHtml(category.description || "No description provided.")}</p>`;
+}
+
+document.getElementById("btn-public-profile-back")?.addEventListener("click", () => navigateTo("view-home"));
+document.getElementById("btn-category-detail-back")?.addEventListener("click", () => navigateTo("view-home"));
 
 // -----------------------------------------------------------------------------
 // Navigation Bar Manager
 // -----------------------------------------------------------------------------
 function updateNavigation(user) {
   if (!navContainer) return;
+  const themeControl = document.getElementById("theme-control-wrapper");
   navContainer.innerHTML = "";
 
   const feedBtn = document.createElement("button");
   feedBtn.className = "btn btn-sm";
+  feedBtn.dataset.view = "view-home";
   feedBtn.textContent = "DISCUSSIONS";
   feedBtn.onclick = () => navigateTo("view-home");
   navContainer.appendChild(feedBtn);
@@ -153,12 +232,14 @@ function updateNavigation(user) {
 
     const loginBtn = document.createElement("button");
     loginBtn.className = "btn btn-sm";
+    loginBtn.dataset.view = "view-login";
     loginBtn.textContent = "Log In";
     loginBtn.onclick = () => navigateTo("view-login");
     navContainer.appendChild(loginBtn);
 
     const registerBtn = document.createElement("button");
     registerBtn.className = "btn btn-sm btn-primary";
+    registerBtn.dataset.view = "view-register";
     registerBtn.textContent = "Sign Up";
     registerBtn.onclick = () => navigateTo("view-register");
     navContainer.appendChild(registerBtn);
@@ -169,6 +250,7 @@ function updateNavigation(user) {
     if (auth.isModerator()) {
       const adminBtn = document.createElement("button");
       adminBtn.className = "btn btn-sm";
+      adminBtn.dataset.view = "view-admin";
       adminBtn.textContent = auth.isAdmin() ? "OPERATOR // ADMIN" : "MODERATION";
       adminBtn.onclick = () => navigateTo("view-admin");
       navContainer.appendChild(adminBtn);
@@ -177,9 +259,19 @@ function updateNavigation(user) {
     // User Profile Pill
     const profileBtn = document.createElement("button");
     profileBtn.className = "btn btn-sm";
+    profileBtn.dataset.view = "view-profile";
     profileBtn.innerHTML = `<span>Profile (${user.username})</span> <span class="badge token token-${user.role}">${user.role}</span>`;
     profileBtn.onclick = () => navigateTo("view-profile");
     navContainer.appendChild(profileBtn);
+
+    const notificationBtn = document.createElement("button");
+    notificationBtn.className = "btn btn-sm";
+    notificationBtn.dataset.view = "view-notifications";
+    notificationBtn.setAttribute("aria-label", "Open notifications");
+    notificationBtn.innerHTML = "Notifications <span id=\"notification-count\" class=\"token token-pending\" style=\"display:none\"></span>";
+    notificationBtn.onclick = () => navigateTo("view-notifications");
+    navContainer.appendChild(notificationBtn);
+    refreshUnreadCount();
 
     // Quick Logout Button
     const logoutBtn = document.createElement("button");
@@ -192,6 +284,98 @@ function updateNavigation(user) {
     };
     navContainer.appendChild(logoutBtn);
   }
+  if (themeControl) {
+    navContainer.appendChild(themeControl);
+  }
+
+  // Synchronize active navigation indicator with currently active view
+  const activeView = document.querySelector(".view.active");
+  if (activeView) {
+    const activeBtn = navContainer.querySelector(`button[data-view="${activeView.id}"]`);
+    if (activeBtn) {
+      activeBtn.classList.add("active-nav");
+      activeBtn.setAttribute("aria-current", "page");
+    }
+  }
+}
+
+let notificationCursor = null;
+const notificationList = document.getElementById("notification-list");
+const btnMarkAllNotifications = document.getElementById("btn-mark-all-notifications");
+const btnLoadMoreNotifications = document.getElementById("btn-load-more-notifications");
+const notificationPreferencesForm = document.getElementById("form-notification-preferences");
+
+async function refreshUnreadCount() {
+  if (!auth.isAuthenticated()) return;
+  const res = await api.getUnreadNotificationCount();
+  const badge = document.getElementById("notification-count");
+  if (!badge || !res.ok) return;
+  const count = Number(res.data?.unread_count || 0);
+  badge.textContent = count > 99 ? "99+" : String(count);
+  badge.style.display = count ? "inline-flex" : "none";
+}
+
+async function loadNotifications(append = false) {
+  if (!notificationList) return;
+  if (!append) { notificationCursor = null; notificationList.textContent = "Loading notifications…"; }
+  const res = await api.getNotifications(20, notificationCursor);
+  if (!res.ok) { notificationList.textContent = res.error?.message || "Notifications could not be loaded."; return; }
+  const items = res.data?.items || [];
+  if (!append && !items.length) { notificationList.textContent = "You have no notifications yet."; return; }
+  if (!append) notificationList.innerHTML = "";
+  items.forEach((item) => {
+    const row = document.createElement("article");
+    row.className = `notification-row ${item.is_read ? "" : "unread"}`;
+    const canOpenThread = item.target_type === "thread" && /^[0-9a-f-]{36}$/i.test(item.target_id || "");
+    row.innerHTML = `<div><strong>${escapeHtml(item.title)}</strong><p>${escapeHtml(item.body)}</p><small>${new Date(item.created_at).toLocaleString()}</small>${canOpenThread ? '<button class="btn btn-sm notification-target">OPEN DISCUSSION</button>' : ""}</div><button class="btn btn-sm notification-read" ${item.is_read ? "disabled" : ""}>${item.is_read ? "READ" : "MARK READ"}</button>`;
+    const targetButton = row.querySelector(".notification-target");
+    if (targetButton) targetButton.onclick = () => { markNotificationRead(item, row); openThreadDetail(item.target_id); };
+    const button = row.querySelector(".notification-read");
+    button.onclick = async () => {
+      button.disabled = true;
+      const read = await api.markNotificationRead(item.id);
+      if (read.ok) { row.classList.remove("unread"); button.textContent = "READ"; refreshUnreadCount(); }
+      else { button.disabled = false; showAlert("error", read.error?.message || "Notification could not be updated."); }
+    };
+    notificationList.appendChild(row);
+  });
+  notificationCursor = res.data?.next_cursor || null;
+  if (btnLoadMoreNotifications) btnLoadMoreNotifications.style.display = notificationCursor ? "inline-flex" : "none";
+  if (!append && notificationPreferencesForm) {
+    const preferences = await api.getNotificationPreferences();
+    if (preferences.ok) {
+      document.getElementById("pref-in-app").checked = Boolean(preferences.data?.in_app_enabled);
+      document.getElementById("pref-email").checked = Boolean(preferences.data?.email_enabled);
+    }
+  }
+}
+
+async function markNotificationRead(item, row) {
+  if (item.is_read) return true;
+  const res = await api.markNotificationRead(item.id);
+  if (res.ok) { item.is_read = true; row.classList.remove("unread"); refreshUnreadCount(); return true; }
+  showAlert("error", res.error?.message || "Notification could not be updated.");
+  return false;
+}
+
+if (btnMarkAllNotifications) btnMarkAllNotifications.onclick = async () => {
+  btnMarkAllNotifications.disabled = true;
+  const res = await api.markAllNotificationsRead();
+  btnMarkAllNotifications.disabled = false;
+  if (res.ok) { showAlert("success", "All notifications marked as read."); loadNotifications(); refreshUnreadCount(); }
+  else showAlert("error", res.error?.message || "Notifications could not be updated.");
+};
+if (btnLoadMoreNotifications) btnLoadMoreNotifications.onclick = () => loadNotifications(true);
+if (notificationPreferencesForm) {
+  notificationPreferencesForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = notificationPreferencesForm.querySelector("button[type=submit]");
+    button.disabled = true;
+    const res = await api.updateNotificationPreferences({ in_app_enabled: document.getElementById("pref-in-app").checked, email_enabled: document.getElementById("pref-email").checked });
+    button.disabled = false;
+    if (res.ok) showAlert("success", "Notification preferences saved.");
+    else showAlert("error", res.error?.message || "Preferences could not be saved.");
+  });
 }
 
 // Subscribe navigation updates to auth state changes
@@ -231,15 +415,29 @@ if (formRegister) {
       return;
     }
 
-    const res = await api.register(username, email, password);
-    if (res.ok || res.status === 202) {
-      // 202 Accepted anti-enumeration
-      showAlert("success", "If the registration details are eligible, a verification code has been sent.", 8000);
-      document.getElementById("verify-email").value = email;
-      initOtpTimer(600); // 10 minutes authoritative server TTL
-      navigateTo("view-verify-otp", true);
-    } else {
-      showAlert("error", `Registration rejected: ${res.error?.message || "Unknown error"}`);
+    const submitBtn = document.getElementById("btn-reg-submit");
+    const origText = submitBtn ? submitBtn.textContent : "TRANSMIT_REGISTRATION";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "TRANSMITTING...";
+    }
+
+    try {
+      const res = await api.register(username, email, password);
+      if (res.ok || res.status === 202) {
+        // 202 Accepted anti-enumeration
+        showAlert("success", "If the registration details are eligible, a verification code has been sent.", 8000);
+        document.getElementById("verify-email").value = email;
+        initOtpTimer(600); // 10 minutes authoritative server TTL
+        navigateTo("view-verify-otp", true);
+      } else {
+        showAlert("error", `Registration rejected: ${res.error?.message || "Unknown error"}`);
+      }
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
     }
   });
 }
@@ -384,14 +582,28 @@ if (formLogin) {
     const login = loginIdentifier.value.trim();
     const password = loginPassword.value;
 
-    const res = await api.login(login, password);
-    if (res.ok && res.data?.user) {
-      auth.setAuthenticated(res.data.user, res.data.session);
-      showAlert("success", `Authenticated as ${res.data.user.username} [${res.data.user.role}]`);
-      formLogin.reset();
-      navigateTo("view-home", true);
-    } else {
-      showAlert("error", `Authentication failed: ${res.error?.message || "Invalid credentials."}`);
+    const submitBtn = document.getElementById("btn-login-submit");
+    const origText = submitBtn ? submitBtn.textContent : "SIGN_IN";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "SIGNING IN...";
+    }
+
+    try {
+      const res = await api.login(login, password);
+      if (res.ok && res.data?.user) {
+        auth.setAuthenticated(res.data.user, res.data.session);
+        showAlert("success", `Authenticated as ${res.data.user.username} [${res.data.user.role}]`);
+        formLogin.reset();
+        navigateTo("view-home", true);
+      } else {
+        showAlert("error", `Authentication failed: ${res.error?.message || "Invalid credentials."}`);
+      }
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
     }
   });
 }
@@ -550,6 +762,7 @@ if (formRecoveryReset) {
 const categoryFilterList = document.getElementById("category-filter-list");
 const threadContainer = document.getElementById("thread-container");
 const feedSearchInput = document.getElementById("feed-search-input");
+const searchSuggestions = document.getElementById("search-suggestions");
 const feedPagination = document.getElementById("feed-pagination");
 const paginationCursorVal = document.getElementById("pagination-cursor-val");
 const btnPaginateNext = document.getElementById("btn-paginate-next");
@@ -577,6 +790,12 @@ async function loadCategories() {
       loadCategories();
       loadThreads();
     };
+    const detailButton = document.createElement("button");
+    detailButton.type = "button";
+    detailButton.className = "btn btn-sm category-detail-link";
+    detailButton.textContent = "DETAIL";
+    detailButton.onclick = (event) => { event.stopPropagation(); openCategoryDetail(cat.id); };
+    item.appendChild(detailButton);
     categoryFilterList.appendChild(item);
   });
 
@@ -606,7 +825,10 @@ async function loadThreads(cursor = null) {
   currentThreadListCursor = res.data.next_cursor || null;
 
   if (threads.length === 0) {
-    threadContainer.innerHTML = `<div class="crosshair-panel" style="padding: 2rem; text-align: center; color: var(--text-muted); font-family: var(--font-mono); font-size: 0.8rem;">[EMPTY_SET: No threads published in this channel]</div>`;
+    threadContainer.innerHTML = `<div class="crosshair-panel" style="padding: 2rem; text-align: center; color: var(--text-muted); font-family: var(--font-mono); font-size: 0.8rem;">
+      <p>[EMPTY_SET: No threads published in this channel]</p>
+      <p style="margin-top: 0.5rem; color: var(--text-body);">Select another category or start a new discussion.</p>
+    </div>`;
     if (feedPagination) feedPagination.style.display = "none";
     return;
   }
@@ -624,9 +846,9 @@ async function loadThreads(cursor = null) {
 
     card.innerHTML = `
       <div class="thread-vote-col">
-        <button class="vote-btn vote-up-btn" data-id="${t.id}">▲</button>
+        <button class="vote-btn vote-up-btn" data-id="${t.id}" aria-label="Upvote thread">▲</button>
         <span class="vote-counter" id="thread-vote-cnt-${t.id}">${t.score ?? t.upvotes ?? 0}</span>
-        <button class="vote-btn vote-down-btn" data-id="${t.id}">▼</button>
+        <button class="vote-btn vote-down-btn" data-id="${t.id}" aria-label="Downvote thread">▼</button>
       </div>
       <div class="thread-main-col">
         <div>
@@ -634,7 +856,7 @@ async function loadThreads(cursor = null) {
           <a class="thread-title-link" data-id="${t.id}">${escapeHtml(t.title)}</a>
         </div>
         <div class="thread-meta-row">
-          <span>AUTHOR: @${escapeHtml(t.author_username || t.author_id?.slice(0, 8) || "unknown")}</span>
+          <span>AUTHOR: <button type="button" class="author-profile-link" data-user-id="${t.author_id}">@${escapeHtml(t.author_username || t.author_id?.slice(0, 8) || "unknown")}</button></span>
           <span>DATE: ${new Date(t.created_at).toISOString().split("T")[0]}</span>
           <span>VIEWS: ${t.view_count ?? 0}</span>
           <span>COMMENTS: ${t.comment_count ?? 0}</span>
@@ -646,6 +868,7 @@ async function loadThreads(cursor = null) {
     card.querySelector(".thread-title-link").onclick = () => {
       openThreadDetail(t.id);
     };
+    card.querySelector(".author-profile-link")?.addEventListener("click", (event) => { event.stopPropagation(); openPublicProfile(t.author_id); });
 
     // Upvote / Downvote actions
     card.querySelector(".vote-up-btn").onclick = async (e) => {
@@ -654,12 +877,7 @@ async function loadThreads(cursor = null) {
         showAlert("error", "Sign in required to record vote.");
         return;
       }
-      const vRes = await api.voteThread(t.id, 1);
-      if (vRes.ok && vRes.data) {
-        document.getElementById(`thread-vote-cnt-${t.id}`).textContent = vRes.data.score ?? 0;
-      } else {
-        showAlert("error", vRes.error?.message || "Vote failed.");
-      }
+      await submitThreadVote(card, t.id, 1);
     };
 
     card.querySelector(".vote-down-btn").onclick = async (e) => {
@@ -668,15 +886,15 @@ async function loadThreads(cursor = null) {
         showAlert("error", "Sign in required to record vote.");
         return;
       }
-      const vRes = await api.voteThread(t.id, -1);
-      if (vRes.ok && vRes.data) {
-        document.getElementById(`thread-vote-cnt-${t.id}`).textContent = vRes.data.score ?? 0;
-      } else {
-        showAlert("error", vRes.error?.message || "Vote failed.");
-      }
+      await submitThreadVote(card, t.id, -1);
     };
 
     threadContainer.appendChild(card);
+    if (auth.isAuthenticated()) {
+      api.getThreadVote(t.id).then((vote) => {
+        if (vote.ok) applyVoteState(card, vote.data);
+      });
+    }
   });
 
   // Pagination bar handling
@@ -688,6 +906,33 @@ async function loadThreads(cursor = null) {
       feedPagination.style.display = "none";
     }
   }
+}
+
+function applyVoteState(container, data) {
+  const score = container.querySelector(".vote-counter");
+  if (score) score.textContent = String(data?.score ?? 0);
+  container.querySelector(".vote-up-btn")?.classList.toggle("vote-active", data?.my_vote === 1);
+  container.querySelector(".vote-down-btn")?.classList.toggle("vote-active", data?.my_vote === -1);
+  const commentScore = container.querySelector(".comment-vote-counter");
+  if (commentScore) commentScore.textContent = String(data?.score ?? 0);
+  container.querySelector(".vote-c-up-btn")?.classList.toggle("vote-active", data?.my_vote === 1);
+  container.querySelector(".vote-c-down-btn")?.classList.toggle("vote-active", data?.my_vote === -1);
+}
+
+async function submitThreadVote(card, threadId, value) {
+  card.querySelectorAll(".vote-btn").forEach((button) => button.classList.add("vote-pending"));
+  const result = await api.voteThread(threadId, value);
+  card.querySelectorAll(".vote-btn").forEach((button) => button.classList.remove("vote-pending"));
+  if (result.ok) applyVoteState(card, result.data);
+  else showAlert("error", result.error?.message || "Vote failed.");
+}
+
+async function submitCommentVote(container, commentId, value) {
+  container.querySelectorAll(".vote-c-btn").forEach((button) => button.classList.add("vote-pending"));
+  const result = await api.voteComment(commentId, value);
+  container.querySelectorAll(".vote-c-btn").forEach((button) => button.classList.remove("vote-pending"));
+  if (result.ok) applyVoteState(container, result.data);
+  else showAlert("error", result.error?.message || "Vote failed.");
 }
 
 if (btnPaginateNext) {
@@ -706,11 +951,30 @@ if (feedSearchInput) {
     if (searchDebounceTimeout) clearTimeout(searchDebounceTimeout);
     const q = e.target.value.trim();
     if (!q) {
+      if (searchSuggestions) { searchSuggestions.hidden = true; searchSuggestions.replaceChildren(); }
       loadThreads();
       return;
     }
     const currentSeq = ++searchSeq;
     searchDebounceTimeout = setTimeout(async () => {
+      const suggestionRes = await api.getSearchSuggestions(q);
+      if (currentSeq !== searchSeq) return;
+      if (searchSuggestions) {
+        const suggestions = suggestionRes.ok ? (suggestionRes.data?.suggestions || []) : [];
+        searchSuggestions.replaceChildren();
+        suggestions.slice(0, 5).forEach((suggestion) => {
+          const value = typeof suggestion === "string" ? suggestion : (suggestion.title || suggestion.text || suggestion.query || "");
+          if (!value) return;
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "search-suggestion";
+          button.setAttribute("role", "option");
+          button.textContent = value;
+          button.onclick = () => { feedSearchInput.value = value; searchSuggestions.hidden = true; feedSearchInput.dispatchEvent(new Event("input")); };
+          searchSuggestions.appendChild(button);
+        });
+        searchSuggestions.hidden = !searchSuggestions.children.length;
+      }
       threadContainer.innerHTML = `<div class="crosshair-panel" style="padding: 2rem; text-align: center; color: var(--text-muted); font-family: var(--font-mono); font-size: 0.8rem;">[SEARCHING_INDEX: "${q}"...]</div>`;
       const res = await api.searchThreads(q, activeCategoryId);
       if (currentSeq !== searchSeq) return; // Discard stale response
@@ -720,6 +984,9 @@ if (feedSearchInput) {
         threadContainer.innerHTML = `<div class="crosshair-panel" style="padding: 2rem; text-align: center; color: var(--destructive); font-family: var(--font-mono); font-size: 0.8rem;">[SEARCH_FAILURE: ${res.error?.message || "Search query failed"}]</div>`;
       }
     }, 300);
+  });
+  feedSearchInput.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && searchSuggestions) searchSuggestions.hidden = true;
   });
 }
 
@@ -802,6 +1069,7 @@ function renderThreadDetail(t) {
     actions += `<button class="btn btn-sm" id="btn-detail-lock">${t.is_locked ? "UNLOCK" : "LOCK"}</button> `;
   }
   if (isAuthor || isMod) {
+    actions += `<button class="btn btn-sm" id="btn-detail-edit">EDIT</button> `;
     actions += `<button class="btn btn-sm btn-destructive" id="btn-detail-delete">DELETE</button> `;
   }
 
@@ -811,7 +1079,7 @@ function renderThreadDetail(t) {
       <h1 style="font-size: 1.4rem; font-weight: 700; margin-bottom: 0.5rem;">${escapeHtml(t.title)}</h1>
       <div class="thread-meta-row" style="margin-bottom: 1rem;">
         <span>THREAD_ID: ${t.id}</span>
-        <span>AUTHOR: @${escapeHtml(t.author_username || t.author_id?.slice(0, 8) || "operator")}</span>
+        <span>AUTHOR: <button type="button" class="author-profile-link" data-user-id="${t.author_id}">@${escapeHtml(t.author_username || t.author_id?.slice(0, 8) || "operator")}</button></span>
         <span>PUBLISHED: ${new Date(t.created_at).toISOString()}</span>
         <span>VIEWS: ${t.view_count ?? 0}</span>
       </div>
@@ -822,7 +1090,10 @@ function renderThreadDetail(t) {
     <div class="thread-detail-body markdown-content">
       ${safeMarkdownToHtml(t.body || t.content || "")}
     </div>
+    ${isAuthor || isMod ? `<form id="form-edit-thread" style="display:none; margin-top:1rem; border-top:1px solid var(--border); padding-top:1rem;"><label class="field-label" for="edit-thread-title">TITLE</label><input id="edit-thread-title" class="form-control" value="${escapeHtml(t.title)}" minlength="10" maxlength="150" required /><label class="field-label" for="edit-thread-body" style="margin-top:.75rem;">BODY</label><textarea id="edit-thread-body" class="form-control" rows="8" minlength="20" required>${escapeHtml(t.body || t.content || "")}</textarea><button class="btn btn-primary" type="submit" style="margin-top:.75rem;">SAVE CHANGES</button></form>` : ""}
   `;
+
+  threadDetailContainer.querySelector(".author-profile-link")?.addEventListener("click", () => openPublicProfile(t.author_id));
 
   // Attach button actions
   const btnBookmark = document.getElementById("btn-detail-bookmark");
@@ -837,6 +1108,21 @@ function renderThreadDetail(t) {
   const btnFlag = document.getElementById("btn-detail-flag");
   if (btnFlag) {
     btnFlag.onclick = () => openReportDrawer("thread", t.id, t.title);
+  }
+
+  const btnEdit = document.getElementById("btn-detail-edit");
+  const editForm = document.getElementById("form-edit-thread");
+  if (btnEdit && editForm) {
+    btnEdit.onclick = () => { editForm.style.display = editForm.style.display === "none" ? "block" : "none"; };
+    editForm.onsubmit = async (event) => {
+      event.preventDefault();
+      const submit = editForm.querySelector("button[type=submit]");
+      submit.disabled = true;
+      const update = await api.editThread(t.id, document.getElementById("edit-thread-title").value.trim(), document.getElementById("edit-thread-body").value.trim());
+      submit.disabled = false;
+      if (update.ok) { showAlert("success", "Discussion updated successfully."); openThreadDetail(t.id); }
+      else showAlert("error", update.error?.message || "Discussion could not be updated.");
+    };
   }
 
   const btnPin = document.getElementById("btn-detail-pin");
@@ -895,7 +1181,10 @@ async function loadComments(threadId) {
 
   const comments = res.data.items || res.data || [];
   if (comments.length === 0) {
-    commentsContainer.innerHTML = `<div style="font-family: var(--font-mono); font-size: 0.8rem; color: var(--text-muted); padding: 1rem 0;">[NO_RESPONSES_RECORDED_YET]</div>`;
+    commentsContainer.innerHTML = `<div style="font-family: var(--font-mono); font-size: 0.85rem; color: var(--text-muted); padding: 1.5rem 0; text-align: center;">
+      <p>[NO_RESPONSES_RECORDED_YET]</p>
+      <p style="font-size: 0.75rem; color: var(--text-body); margin-top: 0.25rem;">Be the first to share an answer or perspective using the response form below.</p>
+    </div>`;
     return;
   }
 
@@ -911,13 +1200,16 @@ async function loadComments(threadId) {
         <span>@${escapeHtml(c.author_username || c.author_id?.slice(0, 8) || "user")}</span>
         <span>${new Date(c.created_at).toISOString().split("T")[0]}</span>
         ${isBest ? `<span class="token token-resolved">BEST_ANSWER</span>` : ""}
-        <button class="btn btn-sm vote-c-btn" data-id="${c.id}" style="padding: 1px 5px;">▲ ${c.score ?? 0}</button>
+        <button class="btn btn-sm vote-c-btn vote-c-up-btn" data-id="${c.id}" aria-label="Upvote comment" style="padding: 1px 5px;">▲</button>
+        <span class="comment-vote-counter">${c.score ?? 0}</span>
+        <button class="btn btn-sm vote-c-btn vote-c-down-btn" data-id="${c.id}" aria-label="Downvote comment" style="padding: 1px 5px;">▼</button>
         ${isAuthor && !isBest ? `<button class="btn btn-sm btn-mark-best" data-id="${c.id}" style="padding: 1px 5px;">MARK BEST</button>` : ""}
         <button class="btn btn-sm btn-flag-c" data-id="${c.id}" style="padding: 1px 5px;">FLAG</button>
       </div>
       <div class="markdown-content" style="font-size: 0.875rem;">
         ${safeMarkdownToHtml(c.body || c.content || "")}
       </div>
+      ${auth.currentUser && (auth.currentUser.id === c.author_id || auth.currentUser.username === c.author_username) ? `<button class="btn btn-sm btn-edit-comment" data-id="${c.id}" style="margin-top:.5rem;">EDIT COMMENT</button><form class="form-inline-edit-comment" style="display:none; margin-top:.5rem;"><textarea class="form-control edit-comment-body" rows="3" required>${escapeHtml(c.body || c.content || "")}</textarea><button class="btn btn-sm btn-primary" type="submit">SAVE</button><button class="btn btn-sm btn-cancel-edit-comment" type="button">CANCEL</button></form>` : ""}
     `;
 
     cNode.querySelector(".vote-c-btn").onclick = async () => {
@@ -925,10 +1217,16 @@ async function loadComments(threadId) {
         showAlert("error", "Sign in required to vote.");
         return;
       }
-      const vRes = await api.voteComment(c.id, 1);
-      if (vRes.ok) loadComments(threadId);
-      else showAlert("error", vRes.error?.message || "Vote failed.");
+      await submitCommentVote(cNode, c.id, 1);
     };
+
+    cNode.querySelector(".vote-c-down-btn").onclick = async () => {
+      if (!auth.isAuthenticated()) { showAlert("error", "Sign in required to vote."); return; }
+      await submitCommentVote(cNode, c.id, -1);
+    };
+    if (auth.isAuthenticated()) {
+      api.getCommentVote(c.id).then((vote) => { if (vote.ok) applyVoteState(cNode, vote.data); });
+    }
 
     const markBestBtn = cNode.querySelector(".btn-mark-best");
     if (markBestBtn) {
@@ -946,6 +1244,23 @@ async function loadComments(threadId) {
     cNode.querySelector(".btn-flag-c").onclick = () => {
       openReportDrawer("comment", c.id, `Comment by ${c.author_username || c.author_id}`);
     };
+    const editCommentButton = cNode.querySelector(".btn-edit-comment");
+    const editForm = cNode.querySelector(".form-inline-edit-comment");
+    if (editCommentButton && editForm) {
+      editCommentButton.onclick = () => { editForm.style.display = "block"; editCommentButton.style.display = "none"; };
+      cNode.querySelector(".btn-cancel-edit-comment").onclick = () => { editForm.style.display = "none"; editCommentButton.style.display = "inline-flex"; };
+      editForm.onsubmit = async (event) => {
+        event.preventDefault();
+        const submit = editForm.querySelector("button[type=submit]");
+        const body = editForm.querySelector(".edit-comment-body");
+        if (!body.value.trim()) { body.focus(); return; }
+        submit.disabled = true;
+        const update = await api.editComment(c.id, body.value.trim());
+        submit.disabled = false;
+        if (update.ok) { showAlert("success", "Comment updated successfully."); loadComments(threadId); }
+        else showAlert("error", update.error?.message || "Comment could not be updated.");
+      };
+    }
 
     commentsContainer.appendChild(cNode);
   });
@@ -963,13 +1278,27 @@ if (formCreateComment) {
     const body = commentBodyInput.value.trim();
     if (!body) return;
 
-    const res = await api.createComment(currentActiveThread.id, body);
-    if (res.ok) {
-      showAlert("success", "Comment appended to discussion stream.");
-      commentBodyInput.value = "";
-      loadComments(currentActiveThread.id);
-    } else {
-      showAlert("error", res.error?.message || "Failed to post comment.");
+    const submitBtn = formCreateComment.querySelector("button[type=submit]");
+    const origText = submitBtn ? submitBtn.textContent : "POST COMMENT";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "POSTING...";
+    }
+
+    try {
+      const res = await api.createComment(currentActiveThread.id, body);
+      if (res.ok) {
+        showAlert("success", "Comment appended to discussion stream.");
+        commentBodyInput.value = "";
+        loadComments(currentActiveThread.id);
+      } else {
+        showAlert("error", res.error?.message || "Failed to post comment.");
+      }
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
     }
   });
 }
@@ -984,20 +1313,180 @@ const threadContentInput = document.getElementById("thread-content");
 const titleCharCounter = document.getElementById("title-char-counter");
 const bodyCharCounter = document.getElementById("body-char-counter");
 const btnCancelCreateThread = document.getElementById("btn-cancel-create-thread");
+const threadTitleError = document.getElementById("thread-title-error");
+const threadCategoryError = document.getElementById("thread-category-error");
+const threadContentError = document.getElementById("thread-content-error");
+const threadFormError = document.getElementById("create-thread-form-error");
+
+function clearThreadFormErrors() {
+  if (threadTitleError) {
+    threadTitleError.style.display = "none";
+    threadTitleError.textContent = "";
+  }
+  if (threadCategoryError) {
+    threadCategoryError.style.display = "none";
+    threadCategoryError.textContent = "";
+  }
+  if (threadContentError) {
+    threadContentError.style.display = "none";
+    threadContentError.textContent = "";
+  }
+  if (threadFormError) {
+    threadFormError.style.display = "none";
+    threadFormError.textContent = "";
+  }
+  if (threadTitleInput) {
+    threadTitleInput.removeAttribute("aria-invalid");
+  }
+  if (threadCategorySelect) {
+    threadCategorySelect.removeAttribute("aria-invalid");
+  }
+  if (threadContentInput) {
+    threadContentInput.removeAttribute("aria-invalid");
+  }
+}
+
+function showThreadFieldError(field, message) {
+  if (field === "title" && threadTitleError) {
+    threadTitleError.textContent = message;
+    threadTitleError.style.display = "block";
+    if (threadTitleInput) threadTitleInput.setAttribute("aria-invalid", "true");
+  } else if (field === "body" && threadContentError) {
+    threadContentError.textContent = message;
+    threadContentError.style.display = "block";
+    if (threadContentInput) threadContentInput.setAttribute("aria-invalid", "true");
+  } else if (field === "category" && threadCategoryError) {
+    threadCategoryError.textContent = message;
+    threadCategoryError.style.display = "block";
+    if (threadCategorySelect) threadCategorySelect.setAttribute("aria-invalid", "true");
+  }
+}
+
+function showThreadFormError(message) {
+  if (threadFormError) {
+    threadFormError.textContent = message;
+    threadFormError.style.display = "block";
+  }
+  showAlert("error", message);
+}
+
+function mapFieldToError(fieldName, reason) {
+  const norm = String(fieldName || "").toLowerCase();
+  if (norm === "title" || norm.endsWith(".title") || norm.includes("title")) {
+    showThreadFieldError("title", reason);
+    return true;
+  }
+  if (norm === "body" || norm === "content" || norm.endsWith(".body") || norm.includes("body") || norm.includes("content")) {
+    showThreadFieldError("body", reason);
+    return true;
+  }
+  if (norm === "category" || norm === "category_id" || norm.endsWith(".category_id") || norm.includes("category")) {
+    showThreadFieldError("category", reason);
+    return true;
+  }
+  return false;
+}
+
+function displayThreadValidationErrors(errorPayload) {
+  clearThreadFormErrors();
+  let hasShownAnyError = false;
+
+  const errObj = errorPayload?.error || errorPayload;
+  const details = errObj?.details;
+  const generalMsg = errObj?.message || errObj?.developerMessage || "Validation failed for one or more fields.";
+
+  if (Array.isArray(details) && details.length > 0) {
+    for (const item of details) {
+      if (typeof item === "string") {
+        if (mapFieldToError(item, item)) {
+          hasShownAnyError = true;
+        } else {
+          showThreadFormError(item);
+          hasShownAnyError = true;
+        }
+      } else if (typeof item === "object" && item !== null) {
+        let fieldName = "";
+        if (typeof item.field === "string") {
+          fieldName = item.field;
+        } else if (Array.isArray(item.loc)) {
+          const locNonBody = item.loc.filter((x) => x !== "body");
+          fieldName = locNonBody.length > 0 ? String(locNonBody[locNonBody.length - 1]) : String(item.loc[item.loc.length - 1]);
+        } else if (item.loc) {
+          fieldName = String(item.loc);
+        } else if (item.name) {
+          fieldName = String(item.name);
+        }
+
+        const reason = item.reason || item.msg || item.message || JSON.stringify(item);
+        if (mapFieldToError(fieldName, reason)) {
+          hasShownAnyError = true;
+        } else {
+          showThreadFormError(reason);
+          hasShownAnyError = true;
+        }
+      }
+    }
+  } else if (details && typeof details === "object" && !Array.isArray(details)) {
+    for (const [key, val] of Object.entries(details)) {
+      const reason = typeof val === "string" ? val : (val?.reason || val?.msg || val?.message || JSON.stringify(val));
+      if (mapFieldToError(key, reason)) {
+        hasShownAnyError = true;
+      } else {
+        showThreadFormError(`${key}: ${reason}`);
+        hasShownAnyError = true;
+      }
+    }
+  } else if (typeof details === "string" && details.trim().length > 0) {
+    if (mapFieldToError(details, details)) {
+      hasShownAnyError = true;
+    } else {
+      showThreadFormError(details);
+      hasShownAnyError = true;
+    }
+  }
+
+  if (!hasShownAnyError) {
+    showThreadFormError(generalMsg);
+  }
+}
 
 if (btnCancelCreateThread) {
   btnCancelCreateThread.onclick = () => navigateTo("view-home");
 }
 
-if (threadTitleInput && titleCharCounter) {
+if (threadTitleInput) {
   threadTitleInput.addEventListener("input", (e) => {
-    titleCharCounter.textContent = `${e.target.value.length} / 200`;
+    if (titleCharCounter) {
+      titleCharCounter.textContent = `${e.target.value.length} / 150`;
+    }
+    if (threadTitleError) {
+      threadTitleError.style.display = "none";
+      threadTitleError.textContent = "";
+    }
+    threadTitleInput.removeAttribute("aria-invalid");
   });
 }
 
-if (threadContentInput && bodyCharCounter) {
+if (threadContentInput) {
   threadContentInput.addEventListener("input", (e) => {
-    bodyCharCounter.textContent = `${e.target.value.length} / 50000`;
+    if (bodyCharCounter) {
+      bodyCharCounter.textContent = `${e.target.value.length} / 50000`;
+    }
+    if (threadContentError) {
+      threadContentError.style.display = "none";
+      threadContentError.textContent = "";
+    }
+    threadContentInput.removeAttribute("aria-invalid");
+  });
+}
+
+if (threadCategorySelect) {
+  threadCategorySelect.addEventListener("change", () => {
+    if (threadCategoryError) {
+      threadCategoryError.style.display = "none";
+      threadCategoryError.textContent = "";
+    }
+    threadCategorySelect.removeAttribute("aria-invalid");
   });
 }
 
@@ -1115,26 +1604,64 @@ async function loadCategoriesForThreadCreation() {
 if (formCreateThread) {
   formCreateThread.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const title = threadTitleInput.value.trim();
-    const body = threadContentInput.value.trim();
-    const categoryId = threadCategorySelect.value;
+    clearThreadFormErrors();
 
-    if (!title || !body || !categoryId) {
-      showAlert("error", "Validation error: Missing required fields.");
+    const title = threadTitleInput ? threadTitleInput.value.trim() : "";
+    const body = threadContentInput ? threadContentInput.value.trim() : "";
+    const categoryId = threadCategorySelect ? threadCategorySelect.value : "";
+
+    let clientValidationError = false;
+    if (!title || title.length < 10) {
+      showThreadFieldError("title", "Title must be at least 10 characters.");
+      clientValidationError = true;
+    } else if (title.length > 150) {
+      showThreadFieldError("title", "Title must not exceed 150 characters.");
+      clientValidationError = true;
+    }
+
+    if (!categoryId) {
+      showThreadFieldError("category", "Please select a target category.");
+      clientValidationError = true;
+    }
+
+    if (!body || body.length < 20) {
+      showThreadFieldError("body", "Specification body must be at least 20 characters.");
+      clientValidationError = true;
+    }
+
+    if (clientValidationError) {
       return;
     }
 
-    const imageIds = pendingAttachmentIds.map((a) => a.id);
-    const res = await api.createThread(title, body, categoryId, imageIds);
-    if (res.ok && res.data?.id) {
-      showAlert("success", "Discussion thread published successfully.");
-      formCreateThread.reset();
-      pendingAttachmentIds = [];
-      renderAttachmentChips();
-      if (uploadStatus) uploadStatus.textContent = "";
-      navigateTo("view-home", true);
-    } else {
-      showAlert("error", `Failed to publish thread: ${res.error?.message || "Internal error."}`);
+    const submitBtn = document.getElementById("btn-submit-thread");
+    const origText = submitBtn ? submitBtn.textContent : "PUBLISH THREAD";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "PUBLISHING...";
+    }
+
+    try {
+      const imageIds = pendingAttachmentIds.map((a) => a.id);
+      const res = await api.createThread(title, body, categoryId, imageIds);
+      if (res.ok && res.data?.id) {
+        showAlert("success", "Discussion thread published successfully.");
+        formCreateThread.reset();
+        if (titleCharCounter) titleCharCounter.textContent = "0 / 150";
+        if (bodyCharCounter) bodyCharCounter.textContent = "0 / 50000";
+        pendingAttachmentIds = [];
+        renderAttachmentChips();
+        if (uploadStatus) uploadStatus.textContent = "";
+        navigateTo("view-home", true);
+      } else {
+        displayThreadValidationErrors(res.error || res);
+      }
+    } catch (err) {
+      showThreadFormError(`Failed to publish thread: ${err.message || "Network error."}`);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
     }
   });
 }
@@ -1145,6 +1672,11 @@ if (formCreateThread) {
 const modReportsTbody = document.getElementById("moderation-reports-tbody");
 const adminUserSection = document.getElementById("admin-user-section");
 const adminUserTbody = document.getElementById("admin-user-tbody");
+const adminCategorySection = document.getElementById("admin-category-section");
+const adminCategoryForm = document.getElementById("form-admin-category");
+const adminCategoryList = document.getElementById("admin-category-list");
+const proactiveModerationSection = document.getElementById("proactive-moderation-section");
+const proactiveModerationForm = document.getElementById("form-proactive-moderation");
 const modTabPending = document.getElementById("mod-tab-pending");
 const modTabClaimed = document.getElementById("mod-tab-claimed");
 const modTabResolved = document.getElementById("mod-tab-resolved");
@@ -1190,9 +1722,79 @@ async function loadAdminDashboard() {
   if (auth.isAdmin()) {
     if (adminUserSection) adminUserSection.style.display = "block";
     loadAdminUsers();
+    if (adminCategorySection) adminCategorySection.style.display = "block";
+    loadAdminCategories();
+    if (proactiveModerationSection) proactiveModerationSection.style.display = "block";
   } else {
     if (adminUserSection) adminUserSection.style.display = "none";
+    if (adminCategorySection) adminCategorySection.style.display = "none";
+    if (proactiveModerationSection) proactiveModerationSection.style.display = "none";
   }
+}
+
+if (proactiveModerationForm) {
+  proactiveModerationForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = proactiveModerationForm.querySelector("button[type=submit]");
+    button.disabled = true;
+    const res = await api.applyProactiveModerationAction({
+      target_type: document.getElementById("proactive-target-type").value,
+      target_id: document.getElementById("proactive-target-id").value.trim(),
+      action: document.getElementById("proactive-action").value,
+      reason: document.getElementById("proactive-reason").value.trim(),
+    });
+    button.disabled = false;
+    if (res.ok) { showAlert("success", "Moderation action applied."); proactiveModerationForm.reset(); loadModerationQueue(); }
+    else showAlert("error", res.error?.message || "The moderation action could not be applied.");
+  });
+}
+
+async function loadAdminCategories() {
+  if (!adminCategoryList) return;
+  const res = await api.getCategories();
+  if (!res.ok) {
+    adminCategoryList.textContent = res.error?.message || "Categories could not be loaded.";
+    return;
+  }
+  const categories = res.data?.items || res.data || [];
+  adminCategoryList.innerHTML = categories.length
+    ? categories.map((category) => `<div class="category-admin-row" data-category-id="${category.id}"><strong>${escapeHtml(category.name)}</strong><span>${escapeHtml(category.description || "No description")}</span><button class="btn btn-sm btn-edit-category">EDIT</button></div>`).join("")
+    : "<p class=\"empty-state\">No categories yet. Create the first one above.</p>";
+  adminCategoryList.querySelectorAll(".btn-edit-category").forEach((button, index) => {
+    button.onclick = async () => {
+      const category = categories[index];
+      const name = window.prompt("Category name", category.name);
+      if (name === null) return;
+      const description = window.prompt("Category description", category.description || "");
+      if (description === null) return;
+      button.disabled = true;
+      const update = await api.updateCategory(category.id, { name: name.trim(), description: description.trim() });
+      button.disabled = false;
+      if (update.ok) { showAlert("success", "Category updated successfully."); loadAdminCategories(); loadCategories(); }
+      else showAlert("error", update.error?.message || "Category could not be updated.");
+    };
+  });
+}
+
+if (adminCategoryForm) {
+  adminCategoryForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const nameInput = document.getElementById("admin-category-name");
+    const slugInput = document.getElementById("admin-category-slug");
+    const descriptionInput = document.getElementById("admin-category-description");
+    const submit = adminCategoryForm.querySelector("button[type=submit]");
+    submit.disabled = true;
+    const res = await api.createCategory(nameInput.value.trim(), slugInput.value.trim(), descriptionInput.value.trim());
+    submit.disabled = false;
+    if (!res.ok) {
+      showAlert("error", res.error?.message || "The category could not be created.");
+      return;
+    }
+    adminCategoryForm.reset();
+    showAlert("success", "Category created successfully.");
+    await loadAdminCategories();
+    await loadCategories();
+  });
 }
 
 async function loadModerationQueue() {
@@ -1332,6 +1934,7 @@ async function loadAdminUsers() {
 // SCREEN 07: User Profile, Reputation, Password Mutation & Bookmarks
 // -----------------------------------------------------------------------------
 const profileDetails = document.getElementById("profile-details");
+const formEditProfile = document.getElementById("form-edit-profile");
 const userBookmarksList = document.getElementById("user-bookmarks-list");
 const btnProfileLogout = document.getElementById("btn-profile-logout");
 const formChangePassword = document.getElementById("form-change-password");
@@ -1707,6 +2310,8 @@ async function loadProfileDetails() {
 
   profileDetails.innerHTML = `
     <div><strong>ACCOUNT_ID:</strong> <span style="color: var(--text-muted);">${u.id}</span></div>
+    <div><strong>DISPLAY_NAME:</strong> ${escapeHtml(u.display_name || u.username)}</div>
+    <div><strong>BIO:</strong> ${escapeHtml(u.bio || "No biography provided.")}</div>
     <div><strong>USERNAME:</strong> @${escapeHtml(u.username)}</div>
     <div><strong>EMAIL:</strong> ${escapeHtml(u.email || "-")}</div>
     <div><strong>ROLE:</strong> <span class="token token-${u.role}">${u.role}</span></div>
@@ -1716,6 +2321,10 @@ async function loadProfileDetails() {
       NOTE: Itemized reputation transaction ledger is maintained internally by InteractionService. Aggregate score authoritative.
     </div>
   `;
+  const displayNameInput = document.getElementById("profile-display-name");
+  const bioInput = document.getElementById("profile-bio");
+  if (displayNameInput) displayNameInput.value = u.display_name || "";
+  if (bioInput) bioInput.value = u.bio || "";
 
   // Update Avatar display
   const avatarPreviewBox = document.getElementById("avatar-preview-box");
@@ -1732,6 +2341,31 @@ async function loadProfileDetails() {
 
   // Load User Bookmarks
   loadUserBookmarks();
+  loadOwnReports();
+}
+
+async function loadOwnReports() {
+  const container = document.getElementById("my-reports-list");
+  if (!container) return;
+  const res = await api.getOwnReports();
+  if (!res.ok) { container.textContent = res.error?.message || "Reports could not be loaded."; return; }
+  const reports = res.data?.items || [];
+  container.innerHTML = reports.length ? reports.map((report) => `<div class="category-admin-row"><span>${escapeHtml(report.target_type || "content")}</span><span>${escapeHtml(report.status || "submitted")}</span><span>${escapeHtml(report.reason || "Report")}</span></div>`).join("") : "<p class=\"empty-state\">You have not submitted any reports.</p>";
+}
+
+if (formEditProfile) {
+  formEditProfile.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = formEditProfile.querySelector("button[type=submit]");
+    button.disabled = true;
+    const res = await api.updateProfile({
+      display_name: document.getElementById("profile-display-name").value.trim(),
+      bio: document.getElementById("profile-bio").value.trim(),
+    });
+    button.disabled = false;
+    if (res.ok) { showAlert("success", "Profile updated successfully."); loadProfileDetails(); }
+    else showAlert("error", res.error?.message || "Profile could not be updated.");
+  });
 }
 
 async function loadUserBookmarks() {
@@ -1744,7 +2378,12 @@ async function loadUserBookmarks() {
 
   const bookmarks = res.data.items || res.data || [];
   if (bookmarks.length === 0) {
-    userBookmarksList.innerHTML = `<p style="color: var(--text-muted); font-family: var(--font-mono);">[NO_BOOKMARKS_RECORDED]</p>`;
+    userBookmarksList.innerHTML = `
+      <div style="color: var(--text-muted); font-family: var(--font-mono);">
+        <p>[NO_BOOKMARKS_RECORDED]</p>
+        <p style="color: var(--text-body); font-size: 0.75rem; margin-top: 0.25rem;">Browse community discussions to save topics for quick reference.</p>
+      </div>
+    `;
     return;
   }
 
@@ -1847,13 +2486,27 @@ if (formSubmitReport) {
     const reason = reportReasonSelect.value;
     const details = reportDetailsInput.value.trim();
 
-    const res = await api.createReport(type, id, reason, details);
-    if (res.ok) {
-      showAlert("success", "Moderation report transmitted to operator queue.");
-      closeReportDrawer();
-      formSubmitReport.reset();
-    } else {
-      showAlert("error", res.error?.message || "Failed to submit report.");
+    const submitBtn = formSubmitReport.querySelector("button[type=submit]");
+    const origText = submitBtn ? submitBtn.textContent : "TRANSMIT REPORT";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "TRANSMITTING...";
+    }
+
+    try {
+      const res = await api.createReport(type, id, reason, details);
+      if (res.ok) {
+        showAlert("success", "Moderation report transmitted to operator queue.");
+        closeReportDrawer();
+        formSubmitReport.reset();
+      } else {
+        showAlert("error", res.error?.message || "Failed to submit report.");
+      }
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
     }
   });
 }
@@ -1873,14 +2526,34 @@ export function escapeHtml(str) {
 window.escapeHtml = escapeHtml;
 window.navigateTo = navigateTo;
 window.safeMarkdownToHtml = safeMarkdownToHtml;
+window.showConflictModal = showConflictModal;
+window.hideConflictModal = hideConflictModal;
 
 // -----------------------------------------------------------------------------
 // Initialization
 // -----------------------------------------------------------------------------
 async function initApp() {
-  // Brand logo home link
+  // Brand logo home link & keyboard activation
   const brand = document.getElementById("brand-logo");
-  if (brand) brand.onclick = () => navigateTo("view-home");
+  if (brand) {
+    brand.onclick = () => navigateTo("view-home");
+    brand.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        navigateTo("view-home");
+      }
+    });
+  }
+
+  // Global keyboard shortcuts & modal/drawer escape dismissal
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      hideConflictModal();
+      closeReportDrawer();
+      const suggestions = document.getElementById("search-suggestions");
+      if (suggestions) suggestions.hidden = true;
+    }
+  });
 
   // Verify existing session cookie via Gateway
   try {

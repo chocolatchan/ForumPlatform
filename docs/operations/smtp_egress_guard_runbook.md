@@ -11,32 +11,26 @@ The guard applies only when `ENVIRONMENT` is exactly `development` or `test`.
 It is skipped for `staging` and `production`; an unknown environment causes the
 container to refuse to start rather than guess a policy.
 
-Within each protected container, outbound TCP is blocked to these SMTP ports:
-
-- `25` (SMTP)
-- `465` (SMTP over implicit TLS)
-- `587` (SMTP submission / STARTTLS)
-- `1025` (Mailpit's SMTP listener)
-- `2525` (common alternate SMTP port)
-
-The only allowed SMTP route is:
+Within each protected container, outbound traffic uses a destination allowlist.
+The only external SMTP route is:
 
 ```text
 mailpit:1025
 ```
 
-The allowed destination is resolved at container startup to Mailpit's IPv4
-and IPv6 addresses. It is intentionally independent of the application's
-`SMTP_HOST` / `SMTP_PORT` settings, so changing application email configuration
-cannot widen the network allowlist.
+The destination is resolved at container startup to Mailpit's IPv4 and IPv6
+addresses. The service name and port are compiled into the guard and are not
+read from environment variables, so configuration overrides cannot widen the
+allowlist.
 
 The following remain allowed:
 
 - Loopback traffic (`lo`).
-- Established/related return traffic.
+- Private/internal IPv4 and IPv6 traffic for Docker service and database
+  infrastructure.
 - DNS over UDP/TCP port `53`.
-- All non-SMTP ports, including service-to-service traffic and Mailpit's UI/API
-  on `mailpit:8025`.
+- No external traffic; this intentionally blocks external HTTP and other
+  protocols from protected sender containers.
 - Mailpit UI/API access from the host through the existing `8025` mapping.
 
 The policy is applied as a custom `SMTP_EGRESS_GUARD` chain inserted into the
@@ -89,7 +83,7 @@ docker logs forum_notification_service 2>&1 | grep smtp-egress-guard
 Expected in development/test:
 
 ```text
-smtp-egress-guard: active for environment=development; allowing mailpit:1025; blocking ports 25 465 587 1025 2525
+smtp-egress-guard: active for environment=development; allowing mailpit:1025 and internal networks; denying all other egress
 ```
 
 Expected in staging/production:
@@ -121,8 +115,9 @@ It verifies:
 - Mailpit SMTP `mailpit:1025` is reachable.
 - Mailpit UI/API `mailpit:8025` is reachable.
 - DNS resolution works.
-- Non-Mailpit SMTP ports `25`, `465`, `587`, `1025`, and `2525` are rejected.
-- A non-SMTP control port remains reachable.
+- Non-Mailpit SMTP ports `25`, `465`, `587`, `1025`, `2526`, `8025`, `10025`,
+  and an arbitrary high port are rejected.
+- A non-SMTP control port on the private test network remains reachable.
 - Mailpit port `25` is not allowed.
 
 Static configuration tests:
@@ -143,10 +138,7 @@ installs equivalent `ip6tables` rules. If IPv6 addresses are present but
   with a different address while the protected container remains running, SMTP to
   Mailpit will fail closed until the protected container is recreated. There is
   no automatic widening or fallback.
-- SMTP-like traffic on arbitrary non-listed TCP ports is not blocked. The listed
-  ports are the SMTP destinations identified in the repository. Add ports via
-  `SMTP_GUARD_PORTS` only after review; blocking every TCP port would violate the
-  narrow-policy requirement.
+- External traffic on arbitrary ports is blocked by the default-deny policy.
 - The guard is per-container, not a host-wide or network-wide firewall. It protects
   only containers that use the guard entrypoint.
 - Existing running application containers are not protected until they are

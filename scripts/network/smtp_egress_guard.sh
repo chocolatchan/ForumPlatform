@@ -8,13 +8,12 @@
 # Protected environments: development, test
 # Unprotected environments: staging, production (guard is skipped)
 #
-# The allowed SMTP destination is intentionally independent of SMTP_HOST /
-# SMTP_PORT so an application configuration change cannot widen the allowlist.
+# Protected mode is a destination allowlist, not an SMTP-port blocklist. The
+# constants below are intentionally not configurable through the environment.
 set -eu
 
-SMTP_GUARD_ALLOWED_HOST="${SMTP_GUARD_ALLOWED_HOST:-mailpit}"
-SMTP_GUARD_ALLOWED_PORT="${SMTP_GUARD_ALLOWED_PORT:-1025}"
-SMTP_GUARD_PORTS="${SMTP_GUARD_PORTS:-25 465 587 1025 2525}"
+SMTP_GUARD_ALLOWED_HOST="mailpit"
+SMTP_GUARD_ALLOWED_PORT="1025"
 SMTP_GUARD_CHAIN="SMTP_EGRESS_GUARD"
 
 log() {
@@ -75,16 +74,15 @@ fi
 install_rules() {
     ipt_bin="$1"
     allowed_ips="$2"
+    family="$3"
 
     "$ipt_bin" -N "$SMTP_GUARD_CHAIN" 2>/dev/null || true
     "$ipt_bin" -F "$SMTP_GUARD_CHAIN"
 
-    # Never interfere with loopback or return traffic.
+    # Never interfere with loopback or DNS. Established traffic is not
+    # blanket-allowed: an existing external SMTP connection must not survive
+    # installation of this policy.
     "$ipt_bin" -A "$SMTP_GUARD_CHAIN" -o lo -j RETURN
-    "$ipt_bin" -A "$SMTP_GUARD_CHAIN" \
-        -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-
-    # Preserve Docker DNS and ordinary name resolution.
     "$ipt_bin" -A "$SMTP_GUARD_CHAIN" -p udp --dport 53 -j RETURN
     "$ipt_bin" -A "$SMTP_GUARD_CHAIN" -p tcp --dport 53 -j RETURN
 
@@ -94,23 +92,45 @@ install_rules() {
             -p tcp -d "$ip" --dport "$SMTP_GUARD_ALLOWED_PORT" -j RETURN
     done
 
-    # Block SMTP ports to every other destination, regardless of hostname or
-    # application SMTP settings. Include Mailpit's own port so changing the
-    # hostname to an external endpoint on 1025 cannot bypass the guard.
-    for port in $SMTP_GUARD_PORTS; do
-        "$ipt_bin" -A "$SMTP_GUARD_CHAIN" \
-            -p tcp --dport "$port" -j REJECT --reject-with tcp-reset
+    # Preserve Docker bridge, service, database, and other private/internal
+    # traffic. Established traffic is allowed only to internal destinations.
+    if [ "$family" = "ipv4" ]; then
+        networks="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+    else
+        # Docker IPv6 networks commonly use ULA; link-local is needed for
+        # container-local gateways and neighbor-related traffic.
+        networks="fc00::/7 fe80::/10"
+    fi
+    for network in $networks; do
+        "$ipt_bin" -A "$SMTP_GUARD_CHAIN" -d "$network" -j RETURN
     done
+
+    # Default deny: no external protocol can leave a protected sender. This
+    # blocks SMTP on arbitrary ports and also blocks established external flows.
+    # ip6tables does not accept the IPv4 reject type name, so let each family
+    # select its native reject response.
+    if [ "$family" = "ipv4" ]; then
+        "$ipt_bin" -A "$SMTP_GUARD_CHAIN" -j REJECT --reject-with icmp-port-unreachable
+    else
+        "$ipt_bin" -A "$SMTP_GUARD_CHAIN" -j REJECT
+    fi
 
     if ! "$ipt_bin" -C OUTPUT -j "$SMTP_GUARD_CHAIN" 2>/dev/null; then
         "$ipt_bin" -I OUTPUT 1 -j "$SMTP_GUARD_CHAIN"
     fi
+
+    # Verify the private chain and its OUTPUT hook before application startup.
+    "$ipt_bin" -L "$SMTP_GUARD_CHAIN" >/dev/null
+    "$ipt_bin" -C OUTPUT -j "$SMTP_GUARD_CHAIN"
 }
 
-install_rules iptables "$ALLOWED_IPV4"
+install_rules iptables "$ALLOWED_IPV4" ipv4
 
 if command -v ip6tables >/dev/null 2>&1 && ip6tables -L OUTPUT >/dev/null 2>&1; then
-    install_rules ip6tables "$ALLOWED_IPV6"
+    # An IPv4-only Mailpit endpoint is valid: install IPv6 default-deny with
+    # no IPv6 SMTP exception. IPv6 firewall availability, not Mailpit AAAA
+    # resolution, is the security precondition.
+    install_rules ip6tables "$ALLOWED_IPV6" ipv6
 elif [ -s /proc/net/if_inet6 ]; then
     log "IPv6 is present but ip6tables is unavailable; refusing to start"
     exit 69
@@ -118,5 +138,5 @@ else
     log "no IPv6 interface addresses detected; IPv6 SMTP blocking is not applicable"
 fi
 
-log "active for environment=$ENVIRONMENT; allowing ${SMTP_GUARD_ALLOWED_HOST}:${SMTP_GUARD_ALLOWED_PORT}; blocking ports ${SMTP_GUARD_PORTS}"
+log "active for environment=$ENVIRONMENT; allowing ${SMTP_GUARD_ALLOWED_HOST}:${SMTP_GUARD_ALLOWED_PORT} and internal networks; denying all other egress"
 drop_capability_and_exec "$@"

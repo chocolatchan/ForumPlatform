@@ -11,6 +11,41 @@ export class ApiClient {
     this.csrfToken = null;
   }
 
+  static errorMessages = {
+    INVALID_CREDENTIALS: "Those sign-in details are not recognized. Check them and try again.",
+    ACCOUNT_BANNED: "This account cannot sign in. Contact support if you think this is a mistake.",
+    ACCOUNT_ALREADY_EXISTS: "An account with those details already exists. Try signing in instead.",
+    INVALID_OTP: "That verification code is not valid. Check the latest email and try again.",
+    OTP_EXPIRED: "That verification code has expired. Request a new code and try again.",
+    OTP_ATTEMPTS_EXCEEDED: "Too many verification attempts. Request a new code later.",
+    RATE_LIMITED: "Too many attempts. Please wait a moment before trying again.",
+    RATE_LIMIT_EXCEEDED: "Too many requests. Please wait a moment and try again.",
+    CATEGORY_NOT_FOUND: "That category is no longer available. Choose another category.",
+    CATEGORY_SLUG_CONFLICT: "A category with that name already exists.",
+    THREAD_NOT_FOUND: "This discussion is no longer available.",
+    THREAD_LOCKED: "This discussion is locked and no longer accepts replies.",
+    THREAD_REQUIRES_MODERATION: "Threads with active comments require moderator assistance to delete.",
+    INVALID_TARGET: "That item cannot be changed with this action.",
+    SELF_VOTE_NOT_ALLOWED: "You cannot vote on your own content.",
+    DUPLICATE_REPORT: "You have already reported this item.",
+    NOTIFICATION_NOT_FOUND: "That notification is no longer available.",
+    SERVICE_UNAVAILABLE: "This service is temporarily unavailable. Please try again shortly.",
+    VALIDATION_ERROR: "Some information needs attention. Review the form and try again.",
+    FORBIDDEN: "You do not have permission to perform this action.",
+    UNAUTHORIZED: "Your session has expired. Please sign in again.",
+  };
+
+  static friendlyError(code, status) {
+    if (ApiClient.errorMessages[code]) return ApiClient.errorMessages[code];
+    if (status === 401) return ApiClient.errorMessages.UNAUTHORIZED;
+    if (status === 403) return ApiClient.errorMessages.FORBIDDEN;
+    if (status === 404) return "The requested item could not be found.";
+    if (status === 409) return "This action conflicts with the current state. Refresh and try again.";
+    if (status === 429) return ApiClient.errorMessages.RATE_LIMIT_EXCEEDED;
+    if (status >= 500) return ApiClient.errorMessages.SERVICE_UNAVAILABLE;
+    return "We could not complete that request. Please review your information and try again.";
+  }
+
   /**
    * Fetch a fresh CSRF token from the API Gateway.
    */
@@ -81,7 +116,7 @@ export class ApiClient {
       if (!resp.ok) {
         // Canonical error payload structure: { error: { code, message, details, request_id } }
         const errorCode = data?.error?.code || `HTTP_${resp.status}`;
-        const errorMessage = data?.error?.message || data?.message || "An unexpected error occurred.";
+        const requestId = data?.error?.request_id || resp.headers.get("x-request-id") || null;
         const errorDetails = data?.error?.details || [];
 
         return {
@@ -89,8 +124,10 @@ export class ApiClient {
           status: resp.status,
           error: {
             code: errorCode,
-            message: errorMessage,
+            message: ApiClient.friendlyError(errorCode, resp.status),
             details: errorDetails,
+            requestId,
+            developerMessage: data?.error?.message || data?.message || null,
             raw: data,
           },
         };
@@ -107,7 +144,8 @@ export class ApiClient {
         status: 0,
         error: {
           code: "NETWORK_ERROR",
-          message: networkError.message || "Network request failed or gateway unreachable.",
+          message: "We could not reach the ForumPlatform service. Check your connection and try again.",
+          developerMessage: networkError.message,
           details: [],
         },
       };
@@ -183,6 +221,14 @@ export class ApiClient {
     });
   }
 
+  async getUserProfile(userId) {
+    return this.request(`/users/${userId}`, { method: "GET" });
+  }
+
+  async updateProfile(profile) {
+    return this.request("/profile", { method: "PATCH", body: profile });
+  }
+
   async changePassword(currentPassword, newPassword) {
     return this.request("/profile/change-password", {
       method: "POST",
@@ -239,6 +285,37 @@ export class ApiClient {
     return this.request("/categories", {
       method: "GET",
     });
+  }
+
+  async getCategory(categoryId) {
+    return this.request(`/categories/${categoryId}`, { method: "GET" });
+  }
+
+  async createCategory(name, slug, description = "") {
+    return this.request("/admin/categories", {
+      method: "POST",
+      body: { name, slug, description },
+    });
+  }
+
+  async updateCategory(categoryId, changes) {
+    return this.request(`/admin/categories/${categoryId}`, { method: "PATCH", body: changes });
+  }
+
+  async getOwnReports(limit = 20, cursor = null) {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (cursor) q.set("cursor", cursor);
+    return this.request(`/reports/mine?${q.toString()}`, { method: "GET" });
+  }
+
+  async listModerationActions(limit = 20, cursor = null) {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (cursor) q.set("cursor", cursor);
+    return this.request(`/moderation/actions?${q.toString()}`, { method: "GET" });
+  }
+
+  async applyProactiveModerationAction(payload) {
+    return this.request("/moderation/actions", { method: "POST", body: payload });
   }
 
   async getThreads(limit = 20, cursor = null, categoryId = null) {
@@ -298,6 +375,10 @@ export class ApiClient {
     });
   }
 
+  async editThread(threadId, title, body, tags = []) {
+    return this.request(`/threads/${threadId}`, { method: "PATCH", body: { title, body, tags } });
+  }
+
   async getComments(threadId, limit = 50, cursor = null) {
     const q = new URLSearchParams({ limit: String(limit) });
     if (cursor) q.set("cursor", cursor);
@@ -321,6 +402,10 @@ export class ApiClient {
     });
   }
 
+  async editComment(commentId, body) {
+    return this.request(`/comments/${commentId}`, { method: "PATCH", body: { body } });
+  }
+
   // --- Interaction Endpoints ---
 
   async voteThread(threadId, value) {
@@ -331,11 +416,19 @@ export class ApiClient {
     });
   }
 
+  async getThreadVote(threadId) {
+    return this.request(`/threads/${threadId}/vote`, { method: "GET" });
+  }
+
   async voteComment(commentId, value) {
     return this.request(`/comments/${commentId}/vote`, {
       method: "PUT",
       body: { value },
     });
+  }
+
+  async getCommentVote(commentId) {
+    return this.request(`/comments/${commentId}/vote`, { method: "GET" });
   }
 
   async bookmarkThread(threadId) {
@@ -358,6 +451,32 @@ export class ApiClient {
     });
   }
 
+  async getNotifications(limit = 20, cursor = null) {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (cursor) q.set("cursor", cursor);
+    return this.request(`/notifications?${q.toString()}`, { method: "GET" });
+  }
+
+  async getUnreadNotificationCount() {
+    return this.request("/notifications/unread-count", { method: "GET" });
+  }
+
+  async markNotificationRead(notificationId) {
+    return this.request(`/notifications/${notificationId}/read`, { method: "PATCH" });
+  }
+
+  async markAllNotificationsRead() {
+    return this.request("/notifications/read-all", { method: "POST" });
+  }
+
+  async getNotificationPreferences() {
+    return this.request("/notifications/preferences", { method: "GET" });
+  }
+
+  async updateNotificationPreferences(preferences) {
+    return this.request("/notifications/preferences", { method: "PATCH", body: preferences });
+  }
+
   async setBestAnswer(threadId, commentId) {
     return this.request(`/threads/${threadId}/best-answer`, {
       method: "PUT",
@@ -377,7 +496,7 @@ export class ApiClient {
   }
 
   async getSearchSuggestions(prefix) {
-    const q = new URLSearchParams({ prefix });
+    const q = new URLSearchParams({ q: prefix });
     return this.request(`/search/suggestions?${q.toString()}`, {
       method: "GET",
     });

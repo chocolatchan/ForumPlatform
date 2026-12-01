@@ -16,13 +16,23 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    # 1. Add check constraint on report status
-    op.create_check_constraint(
-        "ck_report_status",
-        "reports",
-        "status IN ('pending', 'reviewing', 'actioned', 'dismissed')",
-        schema="moderation",
-    )
+    # 1. Add check constraint on report status if not already created by baseline
+    conn = op.get_bind()
+    exists = conn.execute(
+        sa_text(
+            "SELECT 1 FROM pg_constraint c "
+            "JOIN pg_namespace n ON n.oid = c.connamespace "
+            "WHERE n.nspname = 'moderation' "
+            "AND c.conname IN ('ck_reports_ck_report_status', 'ck_report_status')"
+        )
+    ).scalar()
+    if not exists:
+        op.create_check_constraint(
+            "ck_report_status",
+            "reports",
+            "status IN ('pending', 'reviewing', 'actioned', 'dismissed')",
+            schema="moderation",
+        )
 
     # 2. Add partial unique indexes for active reports (pending, reviewing) per reporter and target
     op.create_index(

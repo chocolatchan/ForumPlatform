@@ -15,4 +15,7 @@ docs/audit/performance/**/*.jsonl
 # Upload storage directory
 uploads/
 
-
+.agents
+.aws
+.codex
+backups
