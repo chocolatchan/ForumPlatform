@@ -270,15 +270,22 @@ async def test_gateway_streams_request_body_without_buffering():
 async def test_gateway_forwards_multipart_headers_and_cookies():
     boundary = "----forum-boundary"
     body = (
-        f"--{boundary}\r\n"
-        'Content-Disposition: form-data; name="file"; filename="x.png"\r\n'
-        "Content-Type: image/png\r\n\r\n"
-    ).encode() + b"\x89PNG\r\n\x1a\n" + f"\r\n--{boundary}--\r\n".encode()
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="x.png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+        ).encode()
+        + b"\x89PNG\r\n\x1a\n"
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
     headers = {
         "Cookie": "forum_session=session-token",
         "X-CSRF-Token": "csrf-token",
         "Content-Type": f"multipart/form-data; boundary={boundary}",
         "Content-Length": str(len(body)),
+        "X-Forwarded-For": "203.0.113.66",
+        "X-Forwarded-User-ID": "00000000-0000-0000-0000-000000000001",
+        "X-Forwarded-Role": "admin",
     }
     request, state = _make_request([body], headers=headers)
     seen: dict[str, Any] = {"receive_state": state}
@@ -295,6 +302,11 @@ async def test_gateway_forwards_multipart_headers_and_cookies():
     assert forwarded["cookie"] == "forum_session=session-token"
     assert forwarded["x-csrf-token"] == "csrf-token"
     assert forwarded["content-type"] == f"multipart/form-data; boundary={boundary}"
+    # Gateway replaces the client-supplied forwarding chain with the real peer.
+    assert forwarded["x-forwarded-for"] == "127.0.0.1"
+    # Client identity headers are stripped before reaching an upstream service.
+    assert "x-forwarded-user-id" not in forwarded
+    assert "x-forwarded-role" not in forwarded
     assert b"".join(captured) == body
 
 
@@ -338,9 +350,7 @@ async def test_gateway_rejects_missing_content_length_when_stream_exceeds_limit(
 @pytest.mark.asyncio
 async def test_gateway_ignores_misleading_small_content_length():
     chunk = b"x" * (1024 * 1024)
-    request, state = _make_request(
-        [chunk] * 5 + [b"y" * 16], headers={"Content-Length": "10"}
-    )
+    request, state = _make_request([chunk] * 5 + [b"y" * 16], headers={"Content-Length": "10"})
     seen: dict[str, Any] = {"receive_state": state}
     client, captured = _calling_client(seen)
 

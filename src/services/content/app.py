@@ -1078,9 +1078,7 @@ def _remove_stored_file(object_key: str) -> bool:
         file_path.unlink(missing_ok=True)
         return True
     except OSError as exc:
-        logger.warning(
-            "Failed to remove stored object %s (%s)", object_key, type(exc).__name__
-        )
+        logger.warning("Failed to remove stored object %s (%s)", object_key, type(exc).__name__)
         return False
 
 
@@ -1179,9 +1177,7 @@ async def reconcile_orphaned_storage_files(
             except OSError:
                 continue
     except OSError as exc:
-        logger.error(
-            "Failed to list upload storage directory (%s)", type(exc).__name__
-        )
+        logger.error("Failed to list upload storage directory (%s)", type(exc).__name__)
         return 0
 
     if not candidates:
@@ -1213,12 +1209,8 @@ async def reconcile_orphaned_storage_files(
         # Recheck immediately before deletion to narrow the upload/link race.
         try:
             async with content_db.session() as recheck_session:
-                stmt_recheck = select(Attachment.status).where(
-                    Attachment.object_key == rel_key
-                )
-                current_status = (
-                    await recheck_session.execute(stmt_recheck)
-                ).scalar_one_or_none()
+                stmt_recheck = select(Attachment.status).where(Attachment.object_key == rel_key)
+                current_status = (await recheck_session.execute(stmt_recheck)).scalar_one_or_none()
         except Exception as exc:
             logger.warning(
                 "Metadata recheck failed for %s; skipping (%s)",
@@ -1276,9 +1268,7 @@ async def _pending_attachment_cleanup_loop() -> None:
         except asyncio.CancelledError:
             break
         except Exception as exc:
-            logger.error(
-                "Error in pending attachment cleanup loop (%s)", type(exc).__name__
-            )
+            logger.error("Error in pending attachment cleanup loop (%s)", type(exc).__name__)
 
 
 @app.post(
@@ -1335,7 +1325,9 @@ async def upload_image(
     full_payload = b"".join(chunks)
 
     # Workstream 3: Deep image content, pixel decoding, and normalization
-    is_valid, mime_or_err, normalized_payload, width, height = validate_and_normalize_image(full_payload)
+    is_valid, mime_or_err, normalized_payload, width, height = validate_and_normalize_image(
+        full_payload
+    )
     if not is_valid:
         return error_response(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -1493,13 +1485,10 @@ async def serve_image(
 
         # Only published threads or active avatars are public. Pending and hidden/deleted
         # attachments must not be stored in shared caches.
-        is_public = (
-            attachment.status == "avatar"
-            or (
-                attachment.status == "linked"
-                and attachment.thread is not None
-                and attachment.thread.status == "published"
-            )
+        is_public = attachment.status == "avatar" or (
+            attachment.status == "linked"
+            and attachment.thread is not None
+            and attachment.thread.status == "published"
         )
         return FileResponse(
             path=str(file_path),
@@ -1509,8 +1498,6 @@ async def serve_image(
                 "Cache-Control": "public, max-age=86400" if is_public else "no-store, private",
             },
         )
-
-
 
 
 # =============================================================================
@@ -1546,11 +1533,7 @@ async def claim_avatar_attachment(
         )
 
     async with content_db.transaction() as session:
-        stmt = (
-            select(Attachment)
-            .where(Attachment.id == attachment_id)
-            .with_for_update()
-        )
+        stmt = select(Attachment).where(Attachment.id == attachment_id).with_for_update()
         att = (await session.execute(stmt)).scalar_one_or_none()
         if not att:
             return error_response(
@@ -1600,11 +1583,7 @@ async def release_avatar_attachment(
 ) -> JSONResponse:
     """Release or delete an avatar attachment when replaced or removed (Internal only)."""
     async with content_db.transaction() as session:
-        stmt = (
-            select(Attachment)
-            .where(Attachment.id == attachment_id)
-            .with_for_update()
-        )
+        stmt = select(Attachment).where(Attachment.id == attachment_id).with_for_update()
         att = (await session.execute(stmt)).scalar_one_or_none()
         if not att:
             return JSONResponse(

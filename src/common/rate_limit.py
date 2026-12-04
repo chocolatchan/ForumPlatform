@@ -7,6 +7,7 @@ Design requirements:
 - Identifies clients by trusted client host or key (e.g. IP + endpoint or user identifier).
 """
 
+import ipaddress
 import logging
 import threading
 from collections import defaultdict
@@ -29,6 +30,7 @@ class SlidingWindowRateLimiter:
         self.window_seconds = window_seconds
         self._lock = threading.Lock()
         self._hits: dict[str, list[float]] = defaultdict(list)
+        self._last_cleanup = 0.0
 
     def is_allowed(self, key: str) -> bool:
         """Check if request for key is allowed and record hit."""
@@ -36,6 +38,19 @@ class SlidingWindowRateLimiter:
         cutoff = now - self.window_seconds
 
         with self._lock:
+            # Periodically evict keys whose newest hit has left the window so
+            # unique client keys cannot grow memory without bound.
+            if now - self._last_cleanup >= self.window_seconds:
+                self._hits = defaultdict(
+                    list,
+                    {
+                        existing: timestamps
+                        for existing, timestamps in self._hits.items()
+                        if timestamps and timestamps[-1] > cutoff
+                    },
+                )
+                self._last_cleanup = now
+
             timestamps = self._hits[key]
             # Prune timestamps older than window
             valid_timestamps = [ts for ts in timestamps if ts > cutoff]
@@ -54,17 +69,43 @@ class SlidingWindowRateLimiter:
             self._hits.clear()
 
 
+def _is_trusted_proxy(host: str, trusted_proxies: list[str] | set[str]) -> bool:
+    """Match a peer against exact IPs, CIDR ranges, or legacy hostname entries."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # Hostname entries are kept for local/test environments where the peer
+        # is not presented as an IP address. They never match CIDR input.
+        return host in trusted_proxies
+
+    for entry in trusted_proxies:
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            if "/" in entry:
+                if address in ipaddress.ip_network(entry, strict=False):
+                    return True
+            elif address == ipaddress.ip_address(entry):
+                return True
+        except ValueError:
+            # Ignore malformed entries instead of trusting everything.
+            continue
+    return False
+
+
 def get_client_ip(request: Request, trusted_proxies: list[str] | set[str] | None = None) -> str:
     """Extract client IP safely from request.
 
-    Only respects X-Forwarded-For if the direct socket peer is an explicitly trusted proxy.
-    Otherwise, returns the direct socket host to prevent client-spoofed bypasses.
+    Only respects X-Forwarded-For when the direct socket peer is an explicitly
+    trusted proxy. Both exact IPs and CIDR ranges are supported. Otherwise the
+    direct socket host is returned to prevent client-spoofed rate-limit bypasses.
     """
     direct_ip = request.client.host if request.client and request.client.host else "127.0.0.1"
-    if trusted_proxies and direct_ip in trusted_proxies:
+    if trusted_proxies and _is_trusted_proxy(direct_ip, trusted_proxies):
         xff = request.headers.get("X-Forwarded-For")
         if xff:
-            # Client IP is the first entry in X-Forwarded-For list
+            # Client IP is the first entry in X-Forwarded-For list.
             client_ip = xff.split(",")[0].strip()
             if client_ip:
                 return client_ip

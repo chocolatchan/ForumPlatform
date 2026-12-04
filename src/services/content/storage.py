@@ -159,13 +159,19 @@ def validate_and_normalize_image(data: bytes) -> tuple[bool, str, bytes, int, in
 
                 out_buf = io.BytesIO()
                 if sniffed_mime == "image/jpeg":
-                    clean_img = transposed if transposed.mode == "RGB" else transposed.convert("RGB")
+                    clean_img = (
+                        transposed if transposed.mode == "RGB" else transposed.convert("RGB")
+                    )
                     clean_img.save(out_buf, format="JPEG", quality=90, optimize=True)
                 elif sniffed_mime == "image/png":
                     if transposed.mode in ("RGBA", "LA"):
-                        clean_img = transposed if transposed.mode == "RGBA" else transposed.convert("RGBA")
+                        clean_img = (
+                            transposed if transposed.mode == "RGBA" else transposed.convert("RGBA")
+                        )
                     else:
-                        clean_img = transposed if transposed.mode == "RGB" else transposed.convert("RGB")
+                        clean_img = (
+                            transposed if transposed.mode == "RGB" else transposed.convert("RGB")
+                        )
                     clean_img.save(out_buf, format="PNG", optimize=True)
                 elif sniffed_mime == "image/webp":
                     clean_img = (

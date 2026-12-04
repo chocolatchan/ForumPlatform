@@ -25,6 +25,13 @@ class UserSettings(BaseServiceSettings):
     session_idle_timeout_seconds: int = 14400
     session_absolute_timeout_seconds: int = 86400
     csrf_secret: str = "default-dev-csrf-secret"
+    enable_test_endpoints: bool = Field(
+        default=False,
+        description=(
+            "Expose development/test-only HTTP hooks. Must remain false outside "
+            "an explicit development or test environment."
+        ),
+    )
 
     # Rate Limiting Settings
     rate_limit_register_max: int = Field(
@@ -87,9 +94,10 @@ class UserSettings(BaseServiceSettings):
         default for ordinary settings, but deliberately does not enable the
         hooks. Unknown or non-development/test values also fail closed.
         """
-        return "environment" in self.model_fields_set and self.environment in (
-            "development",
-            "test",
+        return (
+            self.enable_test_endpoints
+            and "environment" in self.model_fields_set
+            and self.environment in ("development", "test")
         )
 
     @model_validator(mode="after")

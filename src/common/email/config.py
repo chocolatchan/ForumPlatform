@@ -71,9 +71,7 @@ def validate_email_configuration(
         )
 
     if normalized_backend not in ALLOWED_EMAIL_BACKENDS:
-        raise EmailConfigurationError(
-            "EMAIL_DELIVERY_BACKEND must be either 'smtp' or 'memory'."
-        )
+        raise EmailConfigurationError("EMAIL_DELIVERY_BACKEND must be either 'smtp' or 'memory'.")
 
     if normalized_backend == "memory":
         # Memory delivery is a deterministic test sink, not an SMTP transport.
@@ -85,9 +83,7 @@ def validate_email_configuration(
         )
 
     if not normalized_host:
-        raise EmailConfigurationError(
-            "SMTP_HOST must be set when EMAIL_DELIVERY_BACKEND=smtp."
-        )
+        raise EmailConfigurationError("SMTP_HOST must be set when EMAIL_DELIVERY_BACKEND=smtp.")
     if not 1 <= smtp_port <= 65535:
         raise EmailConfigurationError("SMTP_PORT must be between 1 and 65535.")
 

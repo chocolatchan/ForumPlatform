@@ -90,9 +90,7 @@ def test_memory_backend_still_rejects_invalid_environment() -> None:
 @pytest.mark.parametrize("host", [MAILPIT_SERVICE_HOST, "localhost", "127.0.0.1", "::1"])
 def test_production_rejects_mailpit_and_loopback(host: str) -> None:
     with pytest.raises(EmailConfigurationError, match="Production SMTP_HOST"):
-        validate_email_configuration(
-            **valid_kwargs(environment="production", smtp_host=host)
-        )
+        validate_email_configuration(**valid_kwargs(environment="production", smtp_host=host))
 
 
 def test_production_accepts_an_explicit_external_host_and_credentials() -> None:
@@ -113,9 +111,7 @@ def test_staging_remains_valid_but_rejects_loopback() -> None:
         **valid_kwargs(environment="staging", smtp_host="staging-smtp.example.com")
     )
     with pytest.raises(EmailConfigurationError, match="Staging SMTP_HOST"):
-        validate_email_configuration(
-            **valid_kwargs(environment="staging", smtp_host="localhost")
-        )
+        validate_email_configuration(**valid_kwargs(environment="staging", smtp_host="localhost"))
 
 
 def test_user_service_startup_rejects_localhost_smtp() -> None:

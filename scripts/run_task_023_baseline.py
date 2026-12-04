@@ -90,7 +90,7 @@ async def run_baseline_and_discovery():
         query = random.choice(["FastAPI", "outbox", "PostgreSQL", "architecture", "test"])
         res = await harness.execute_scenario(
             f"WL3: Keyword Search (Run {r})",
-            lambda i, cl: cl.get(f"/api/v1/search?q={query}"),
+            lambda i, cl, q=query: cl.get(f"/api/v1/search?q={q}"),
             total_requests=200,
             concurrency=10,
         )
@@ -113,7 +113,7 @@ async def run_baseline_and_discovery():
     for r in range(1, 4):
         res = await harness.execute_scenario(
             f"WL5: Thread Creation Mutating (Run {r})",
-            lambda i, cl: cl.post(
+            lambda i, cl, run=r: cl.post(
                 "/api/v1/threads",
                 headers={
                     "Cookie": f"forum_session={vusers[i % len(vusers)]['token']}",
@@ -121,7 +121,7 @@ async def run_baseline_and_discovery():
                 },
                 json={
                     "category_id": cat_id,
-                    "title": f"Bench Thread Run {r} - Req {i} {uuid.uuid4().hex[:6]}",
+                    "title": f"Bench Thread Run {run} - Req {i} {uuid.uuid4().hex[:6]}",
                     "body": "Automated capacity baseline thread payload generating transactional outbox event.",
                     "tags": ["benchmark", "baseline"],
                 },
@@ -134,7 +134,7 @@ async def run_baseline_and_discovery():
     # Workload 6: Mixed Realistic Workflow (70% reads, 20% profile, 10% writes)
     for r in range(1, 4):
 
-        async def mixed_worker(i, cl):
+        async def mixed_worker(i, cl, run=r):
             dice = i % 10
             vuser = vusers[i % len(vusers)]
             if dice < 5:
@@ -154,7 +154,7 @@ async def run_baseline_and_discovery():
                     },
                     json={
                         "category_id": cat_id,
-                        "title": f"Mixed Thread {r}-{i}-{uuid.uuid4().hex[:6]}",
+                        "title": f"Mixed Thread {run}-{i}-{uuid.uuid4().hex[:6]}",
                         "body": "Body content for mixed load test.",
                         "tags": ["mixed"],
                     },

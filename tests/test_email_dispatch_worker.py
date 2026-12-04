@@ -367,13 +367,15 @@ async def test_process_batch_delivers_pending_email(notif_db):
     worker = EmailDispatchWorker(db_manager=notif_db, poll_interval=999, batch_size=10)
 
     with patch("src.services.notification.email_worker.notification_settings") as mock_cfg:
-            mock_cfg.email_delivery_backend = "memory"
-            processed = await worker.process_batch()
+        mock_cfg.email_delivery_backend = "memory"
+        processed = await worker.process_batch()
 
     assert processed >= 1
 
     async with notif_db.session() as session:
-        row = (await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))).scalar_one()
+        row = (
+            await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))
+        ).scalar_one()
         assert row.status == "delivered"
         assert row.attempts == 1
         assert row.delivered_at is not None
@@ -383,7 +385,9 @@ async def test_process_batch_delivers_pending_email(notif_db):
 @pytest.mark.asyncio
 async def test_process_batch_marks_failed_on_delivery_error(notif_db):
     """process_batch should mark delivery as 'failed' and schedule a retry on transient error."""
-    delivery = _make_delivery(recipient_email="tester@example.test", status="pending", attempts=0, max_attempts=5)
+    delivery = _make_delivery(
+        recipient_email="tester@example.test", status="pending", attempts=0, max_attempts=5
+    )
 
     async with notif_db.transaction() as session:
         session.add(delivery)
@@ -393,16 +397,24 @@ async def test_process_batch_marks_failed_on_delivery_error(notif_db):
     with patch(
         "src.services.notification.email_worker.dispatch_single_email",
         new_callable=AsyncMock,
-        side_effect=EmailWorkerDeliveryError("SMTP timeout", recipient="tester@example.test", is_recipient_rejected=False),
+        side_effect=EmailWorkerDeliveryError(
+            "SMTP timeout", recipient="tester@example.test", is_recipient_rejected=False
+        ),
     ):
         await worker.process_batch()
 
     async with notif_db.session() as session:
-        row = (await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))).scalar_one()
+        row = (
+            await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))
+        ).scalar_one()
         assert row.status == "failed"
         assert row.attempts == 1
         # SQLite returns naive datetimes; strip tz for comparison
-        next_at = row.next_attempt_at.replace(tzinfo=None) if row.next_attempt_at.tzinfo else row.next_attempt_at
+        next_at = (
+            row.next_attempt_at.replace(tzinfo=None)
+            if row.next_attempt_at.tzinfo
+            else row.next_attempt_at
+        )
         assert next_at > datetime.now(UTC).replace(tzinfo=None)
         assert "SMTP timeout" in (row.last_error or "")
 
@@ -429,7 +441,9 @@ async def test_process_batch_dead_letter_on_recipient_rejected(notif_db):
         await worker.process_batch()
 
     async with notif_db.session() as session:
-        row = (await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))).scalar_one()
+        row = (
+            await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))
+        ).scalar_one()
         assert row.status == "dead_letter"
         assert row.attempts == 1
 
@@ -437,9 +451,7 @@ async def test_process_batch_dead_letter_on_recipient_rejected(notif_db):
 @pytest.mark.asyncio
 async def test_process_batch_marks_suppressed_as_dead_letter_not_delivered(notif_db):
     """Suppressed production mail must never transition to delivered or retry."""
-    delivery = _make_delivery(
-        recipient_email="user@sub.test.dev", status="pending", max_attempts=5
-    )
+    delivery = _make_delivery(recipient_email="user@sub.test.dev", status="pending", max_attempts=5)
 
     async with notif_db.transaction() as session:
         session.add(delivery)
@@ -458,7 +470,9 @@ async def test_process_batch_marks_suppressed_as_dead_letter_not_delivered(notif
         await worker.process_batch()
 
     async with notif_db.session() as session:
-        row = (await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))).scalar_one()
+        row = (
+            await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))
+        ).scalar_one()
         assert row.status == "dead_letter"
         assert row.attempts == 1
         assert row.delivered_at is None
@@ -483,12 +497,16 @@ async def test_process_batch_dead_letter_on_max_attempts_reached(notif_db):
     with patch(
         "src.services.notification.email_worker.dispatch_single_email",
         new_callable=AsyncMock,
-        side_effect=EmailWorkerDeliveryError("Connection refused", recipient="tester@example.test", is_recipient_rejected=False),
+        side_effect=EmailWorkerDeliveryError(
+            "Connection refused", recipient="tester@example.test", is_recipient_rejected=False
+        ),
     ):
         await worker.process_batch()
 
     async with notif_db.session() as session:
-        row = (await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))).scalar_one()
+        row = (
+            await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))
+        ).scalar_one()
         assert row.status == "dead_letter"
         assert row.attempts == 5
 
@@ -514,7 +532,9 @@ async def test_process_batch_skips_future_next_attempt_at(notif_db):
 
     # Should not process this specific delivery (though it may process earlier ones)
     async with notif_db.session() as session:
-        row = (await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))).scalar_one()
+        row = (
+            await session.execute(select(EmailDelivery).where(EmailDelivery.id == delivery.id))
+        ).scalar_one()
         # The row should remain failed (not claimed)
         assert row.status == "failed"
 
@@ -569,9 +589,7 @@ async def test_process_batch_uses_adapter_once_and_marks_delivered(
 
 
 @pytest.mark.asyncio
-async def test_process_batch_adapter_timeout_schedules_retry(
-    notif_db, mocked_notification_adapter
-):
+async def test_process_batch_adapter_timeout_schedules_retry(notif_db, mocked_notification_adapter):
     """Adapter timeout must leave the row failed with a future retry, never delivered."""
     delivery = _make_delivery(
         recipient_email="tester@example.test",
@@ -602,14 +620,16 @@ async def test_process_batch_adapter_timeout_schedules_retry(
     assert row.attempts == 1
     assert row.delivered_at is None
     assert "TimeoutError" in (row.last_error or "")
-    next_at = row.next_attempt_at.replace(tzinfo=None) if row.next_attempt_at.tzinfo else row.next_attempt_at
+    next_at = (
+        row.next_attempt_at.replace(tzinfo=None)
+        if row.next_attempt_at.tzinfo
+        else row.next_attempt_at
+    )
     assert next_at > datetime.now(UTC).replace(tzinfo=None)
 
 
 @pytest.mark.asyncio
-async def test_process_batch_adapter_rejection_dead_letters(
-    notif_db, mocked_notification_adapter
-):
+async def test_process_batch_adapter_rejection_dead_letters(notif_db, mocked_notification_adapter):
     """Adapter recipient rejection must map to immediate dead-letter status."""
     delivery = _make_delivery(
         recipient_email="tester@example.test",
@@ -671,7 +691,9 @@ async def test_worker_start_stop_lifecycle(notif_db):
 async def test_worker_start_idempotent(notif_db):
     """Calling start() twice must not create duplicate tasks."""
     worker = EmailDispatchWorker(db_manager=notif_db, poll_interval=999, batch_size=1)
-    with patch("src.services.notification.email_worker.dispatch_single_email", new_callable=AsyncMock):
+    with patch(
+        "src.services.notification.email_worker.dispatch_single_email", new_callable=AsyncMock
+    ):
         await worker.start()
         task1 = worker._task
         await worker.start()
@@ -718,9 +740,9 @@ async def test_user_registered_queues_email_delivery(notif_db):
 
     # EmailDelivery should exist for this event
     async with notif_db.session() as session:
-        row = (await session.execute(
-            select(EmailDelivery).where(EmailDelivery.event_id == event_id)
-        )).scalar_one_or_none()
+        row = (
+            await session.execute(select(EmailDelivery).where(EmailDelivery.event_id == event_id))
+        ).scalar_one_or_none()
 
     assert row is not None, "EmailDelivery row was not inserted for UserRegistered event"
     assert row.recipient_email == "tester@example.test"
@@ -764,11 +786,13 @@ async def test_email_not_queued_when_email_disabled_for_optional_activity(notif_
         notif_db_module.notification_db = original_db
 
     async with notif_db.session() as session:
-        row = (await session.execute(
-            select(EmailDelivery).where(EmailDelivery.event_id == event_id)
-        )).scalar_one_or_none()
+        row = (
+            await session.execute(select(EmailDelivery).where(EmailDelivery.event_id == event_id))
+        ).scalar_one_or_none()
 
-    assert row is None, "EmailDelivery must not be queued when email_enabled=False for optional_activity"
+    assert row is None, (
+        "EmailDelivery must not be queued when email_enabled=False for optional_activity"
+    )
 
 
 @pytest.mark.asyncio
@@ -817,9 +841,9 @@ async def test_moderation_email_queued_regardless_of_preference(notif_db):
             notif_db_module.notification_db = original_db
 
     async with notif_db.session() as session:
-        row = (await session.execute(
-            select(EmailDelivery).where(EmailDelivery.event_id == event_id)
-        )).scalar_one_or_none()
+        row = (
+            await session.execute(select(EmailDelivery).where(EmailDelivery.event_id == event_id))
+        ).scalar_one_or_none()
 
     assert row is not None, "Mandatory security email must be queued even when email_enabled=False"
     assert row.category == "mandatory_security"
@@ -859,8 +883,10 @@ async def test_duplicate_event_is_idempotent(notif_db):
     assert len(created2) == 0, "Duplicate event must be deduplicated via ConsumedEvent"
 
     async with notif_db.session() as session:
-        rows = (await session.execute(
-            select(EmailDelivery).where(EmailDelivery.event_id == event_id)
-        )).scalars().all()
+        rows = (
+            (await session.execute(select(EmailDelivery).where(EmailDelivery.event_id == event_id)))
+            .scalars()
+            .all()
+        )
 
     assert len(rows) == 1, "Only one EmailDelivery row should exist after duplicate events"

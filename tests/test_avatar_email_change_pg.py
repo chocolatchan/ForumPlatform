@@ -68,7 +68,9 @@ async def content_db():
     await db.close()
 
 
-async def create_test_account_with_session(users_db: DatabaseSessionManager, email: str, username: str | None = None):
+async def create_test_account_with_session(
+    users_db: DatabaseSessionManager, email: str, username: str | None = None
+):
     now = datetime.now(UTC)
     uid = uuid.uuid4()
     u_name = username or f"usr_{uid.hex[:8]}"
@@ -107,9 +109,13 @@ async def create_test_account_with_session(users_db: DatabaseSessionManager, ema
 
 
 @pytest.mark.asyncio
-async def test_avatar_lifecycle_and_permissions(users_db: DatabaseSessionManager, content_db: DatabaseSessionManager):
+async def test_avatar_lifecycle_and_permissions(
+    users_db: DatabaseSessionManager, content_db: DatabaseSessionManager
+):
     """Test full avatar lifecycle: upload, claim, public access, replacement, and deletion."""
-    user_id, token = await create_test_account_with_session(users_db, f"av_{uuid.uuid4().hex[:8]}@example.com")
+    user_id, token = await create_test_account_with_session(
+        users_db, f"av_{uuid.uuid4().hex[:8]}@example.com"
+    )
     cookies = {"forum_session": token}
 
     async with httpx.AsyncClient(base_url=GATEWAY_BASE_URL) as client:
@@ -166,7 +172,9 @@ async def test_avatar_lifecycle_and_permissions(users_db: DatabaseSessionManager
 
         # Verify old avatar status in Content DB transitioned to deleted
         async with content_db.session() as cs:
-            att1_row = (await cs.execute(select(Attachment).where(Attachment.id == uuid.UUID(att1_id)))).scalar_one()
+            att1_row = (
+                await cs.execute(select(Attachment).where(Attachment.id == uuid.UUID(att1_id)))
+            ).scalar_one()
             assert att1_row.status == "deleted"
 
         # 4. Delete avatar
@@ -187,12 +195,18 @@ async def test_avatar_lifecycle_and_permissions(users_db: DatabaseSessionManager
 @pytest.mark.asyncio
 async def test_avatar_unowned_attachment_rejection(users_db: DatabaseSessionManager):
     """Test that claiming an attachment belonging to another user is rejected with 403 Forbidden."""
-    u1_id, u1_token = await create_test_account_with_session(users_db, f"u1_{uuid.uuid4().hex[:8]}@example.com")
-    u2_id, u2_token = await create_test_account_with_session(users_db, f"u2_{uuid.uuid4().hex[:8]}@example.com")
+    u1_id, u1_token = await create_test_account_with_session(
+        users_db, f"u1_{uuid.uuid4().hex[:8]}@example.com"
+    )
+    u2_id, u2_token = await create_test_account_with_session(
+        users_db, f"u2_{uuid.uuid4().hex[:8]}@example.com"
+    )
 
     async with httpx.AsyncClient(base_url=GATEWAY_BASE_URL) as client:
         # User 1 uploads image
-        csrf1 = (await client.get("/auth/csrf", cookies={"forum_session": u1_token})).json()["csrf_token"]
+        csrf1 = (await client.get("/auth/csrf", cookies={"forum_session": u1_token})).json()[
+            "csrf_token"
+        ]
         up1 = await client.post(
             "/uploads/images",
             files={"file": ("u1.jpg", make_test_image_bytes(), "image/jpeg")},
@@ -203,7 +217,9 @@ async def test_avatar_unowned_attachment_rejection(users_db: DatabaseSessionMana
         att_id = up1.json()["id"]
 
         # User 2 attempts to claim User 1's attachment
-        csrf2 = (await client.get("/auth/csrf", cookies={"forum_session": u2_token})).json()["csrf_token"]
+        csrf2 = (await client.get("/auth/csrf", cookies={"forum_session": u2_token})).json()[
+            "csrf_token"
+        ]
         claim_attempt = await client.put(
             "/profile/avatar",
             json={"image_id": att_id},
@@ -225,7 +241,9 @@ async def test_email_change_anti_enumeration(users_db: DatabaseSessionManager):
     """Requesting an email that is already registered returns neutral 202 without creating an active request."""
     taken_email = f"taken_{uuid.uuid4().hex[:8]}@example.com"
     u1_id, _ = await create_test_account_with_session(users_db, taken_email)
-    u2_id, u2_token = await create_test_account_with_session(users_db, f"req_{uuid.uuid4().hex[:8]}@example.com")
+    u2_id, u2_token = await create_test_account_with_session(
+        users_db, f"req_{uuid.uuid4().hex[:8]}@example.com"
+    )
 
     cookies = {"forum_session": u2_token}
     async with httpx.AsyncClient(base_url=GATEWAY_BASE_URL) as client:
@@ -241,12 +259,14 @@ async def test_email_change_anti_enumeration(users_db: DatabaseSessionManager):
 
     # Verify NO active email_change_request was created for u2
     async with users_db.session() as us:
-        ecr = (await us.execute(
-            select(EmailChangeRequest).where(
-                EmailChangeRequest.account_id == u2_id,
-                EmailChangeRequest.completed_at.is_(None),
+        ecr = (
+            await us.execute(
+                select(EmailChangeRequest).where(
+                    EmailChangeRequest.account_id == u2_id,
+                    EmailChangeRequest.completed_at.is_(None),
+                )
             )
-        )).scalar_one_or_none()
+        ).scalar_one_or_none()
         assert ecr is None
 
     async with users_db.transaction() as us:
@@ -259,7 +279,9 @@ async def test_email_change_anti_enumeration(users_db: DatabaseSessionManager):
 @pytest.mark.asyncio
 async def test_email_change_otp_attempts_lockout(users_db: DatabaseSessionManager):
     """Exceeding 5 failed OTP attempts invalidates the email change request."""
-    uid, token = await create_test_account_with_session(users_db, f"att_{uuid.uuid4().hex[:8]}@example.com")
+    uid, token = await create_test_account_with_session(
+        users_db, f"att_{uuid.uuid4().hex[:8]}@example.com"
+    )
     now = datetime.now(UTC)
 
     # Insert an active email change request directly
@@ -296,7 +318,9 @@ async def test_email_change_otp_attempts_lockout(users_db: DatabaseSessionManage
 
     # Verify request is marked completed/invalidated
     async with users_db.session() as us:
-        ecr_row = (await us.execute(select(EmailChangeRequest).where(EmailChangeRequest.id == req_id))).scalar_one()
+        ecr_row = (
+            await us.execute(select(EmailChangeRequest).where(EmailChangeRequest.id == req_id))
+        ).scalar_one()
         assert ecr_row.completed_at is not None
 
     async with users_db.transaction() as us:
@@ -307,7 +331,9 @@ async def test_email_change_otp_attempts_lockout(users_db: DatabaseSessionManage
 @pytest.mark.asyncio
 async def test_concurrent_email_change_verification(users_db: DatabaseSessionManager):
     """Concurrent verify requests with the same valid OTP: exactly ONE must succeed in updating email."""
-    uid, token = await create_test_account_with_session(users_db, f"orig_{uuid.uuid4().hex[:8]}@example.com")
+    uid, token = await create_test_account_with_session(
+        users_db, f"orig_{uuid.uuid4().hex[:8]}@example.com"
+    )
     now = datetime.now(UTC)
 
     otp_code = "654321"

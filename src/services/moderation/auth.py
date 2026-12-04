@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 from fastapi import Depends, HTTPException, Request, status
 
+from src.common.forwarded_identity import resolve_forwarded_identity
 from src.services.moderation.config import moderation_settings
 from src.services.user.security import verify_csrf_token
 
@@ -42,18 +43,13 @@ async def get_current_user(request: Request) -> ModerationUser:
     cookie_name = moderation_settings.session_cookie_name
     session_token = request.cookies.get(cookie_name)
 
-    # Check for trusted forwarded headers if gateway resolved it internally
-    trusted_user_id = request.headers.get("X-Forwarded-User-ID")
-    trusted_role = request.headers.get("X-Forwarded-Role")
-    if trusted_user_id and trusted_role:
-        try:
-            return ModerationUser(
-                id=uuid.UUID(trusted_user_id),
-                username=request.headers.get("X-Forwarded-Username", "user"),
-                role=trusted_role,
-            )
-        except ValueError:
-            pass
+    forwarded = resolve_forwarded_identity(request, moderation_settings)
+    if forwarded is not None:
+        return ModerationUser(
+            id=forwarded.user_id,
+            username=forwarded.username,
+            role=forwarded.role,
+        )
 
     if not session_token:
         raise HTTPException(

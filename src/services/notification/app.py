@@ -46,7 +46,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await notification_db.close()
 
 
-
 app = FastAPI(
     title="Notification Service",
     version="1.1.0",

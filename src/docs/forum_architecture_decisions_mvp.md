@@ -40,6 +40,7 @@ Tài liệu này xác lập baseline kiến trúc chính thức cho Forum Platfo
 | **ADR-014** | Dùng Transactional Outbox cho các domain events quan trọng. | Approved | Producer ghi business data và outbox trong cùng 1 transaction; consumer deduplicate theo `event_id`, có retry và dead-letter queue. |
 | **ADR-015** | Chuẩn hóa username/email trước khi unique check. Mật khẩu băm bằng Argon2id. | Approved | Normalization thống nhất ở validation, DB uniqueness và login. Không trim mật khẩu âm thầm. |
 | **ADR-016** | Khử trùng lặp lượt xem và lan truyền view count bất đồng bộ (DEC-005). | Superseded by DEC-005 | Cửa sổ 30 phút theo session/IP HMAC hash tại Interaction Service; outbox event `ThreadViewCountIncremented` cập nhật `content.threads.view_count`. |
+| **ADR-017** | Xác thực hybrid: access JWT ngắn hạn cho client → Gateway, refresh opaque trong HttpOnly cookie/session table, internal JWT do Gateway ký cho service. | Proposed (Phase 2+) | Chưa thay thế ADR-003/ADR-004. Giữ cookie fallback và CSRF cho tới khi hoàn tất rollout; chi tiết lộ trình tại `docs/audit/task_034_remediation_and_jwt_hybrid_plan.md`. |
 
 ---
 
@@ -74,3 +75,22 @@ Tài liệu này xác lập baseline kiến trúc chính thức cho Forum Platfo
 5. **Khử trùng lặp lượt xem (Anti-inflation View):** Ghi nhận tối đa 1 view trong 30 phút cho cùng một session token hash hoặc IP HMAC hash. Interaction Service phát sinh event `ThreadViewCountIncremented` để Content Service cập nhật bộ đếm hiển thị.
 6. **Bình luận phân cấp:** Giới hạn tối đa 2 cấp (top-level comment và direct replies). Bình luận con phải thuộc cùng một `thread_id` với bình luận cha.
 7. **Idempotency:** Các thao tác `POST /threads`, `POST /threads/{id}/comments`, `POST /reports` và các thao tác moderation retryable phải hỗ trợ header `Idempotency-Key` (tối đa 128 ký tự).
+
+---
+
+## 5. ADR-017: Hybrid JWT Authentication (Proposed)
+
+**Trạng thái:** Proposed — chưa triển khai, chưa thay thế ADR-003/ADR-004.
+
+**Bối cảnh:** Session cookie opaque hiện tại đáp ứng tốt browser nhưng buộc mỗi request đi qua User Service hoặc tin identity header nội bộ. Các service đang tin `X-Forwarded-User-ID`/`X-Forwarded-Role` tạo rủi ro mạo danh nếu gọi trực tiếp service.
+
+**Quyết định đề xuất:**
+
+1. Client xác thực với Gateway bằng **access JWT ngắn hạn** (TTL 10 phút), giữ trong memory của SPA, không lưu `localStorage`.
+2. Refresh token vẫn là **opaque token** trong HttpOnly cookie `forum_session` và bảng `sessions`; hỗ trợ rotation và phát hiện reuse.
+3. Gateway verify access JWT và ký **internal JWT** ngắn hạn (TTL 60 giây, `aud` theo service) trước khi forward.
+4. Service nội bộ chỉ chấp nhận internal JWT hoặc cookie fallback; bỏ hoàn toàn việc tin identity header thô.
+5. Revocation tức thời dùng session table + Redis denylist theo `sid`; role change/ban/password reset phải có hiệu lực ngay.
+6. Thuật toán khuyến nghị EdDSA/Ed25519 (fallback RS256), có `kid` và key rotation; không dùng HS256 với secret chia sẻ toàn hệ thống.
+
+**Hệ quả:** Không big-bang; triển khai theo phase với feature flag `AUTH_MODE=cookie|hybrid|jwt`, giữ cookie fallback và CSRF trong giai đoạn chuyển đổi. Kế hoạch chi tiết, gate nghiệm thu và rollback nằm tại `docs/audit/task_034_remediation_and_jwt_hybrid_plan.md`.

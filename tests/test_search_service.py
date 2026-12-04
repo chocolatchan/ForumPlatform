@@ -60,6 +60,7 @@ from src.services.user.security import (
     hash_password,
     hash_secret,
 )
+from tests.auth_headers import internal_service_key_headers
 
 INTERNAL_AUTH_HEADERS = {"X-Internal-Service-Key": os.environ["INTERNAL_SERVICE_SECRET"]}
 
@@ -522,6 +523,7 @@ async def test_admin_reindex_and_gateway_routing():
         unauth_res = await client.post(
             "/admin/reindex",
             headers={
+                **internal_service_key_headers(),
                 "X-Forwarded-User-ID": str(user_id),
                 "X-Forwarded-Role": "member",
                 "X-CSRF-Token": user_csrf,
@@ -533,6 +535,7 @@ async def test_admin_reindex_and_gateway_routing():
         admin_res = await client.post(
             "/admin/reindex",
             headers={
+                **internal_service_key_headers(),
                 "X-Forwarded-User-ID": str(admin_id),
                 "X-Forwarded-Role": "admin",
                 "X-CSRF-Token": admin_csrf,

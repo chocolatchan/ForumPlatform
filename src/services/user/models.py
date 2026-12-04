@@ -180,7 +180,10 @@ class EmailChangeRequest(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     account_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.accounts.id", ondelete="CASCADE"), nullable=False, index=True
+        UUID(as_uuid=True),
+        ForeignKey("users.accounts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     new_email: Mapped[str] = mapped_column(String(254), nullable=False)
     new_email_normalized: Mapped[str] = mapped_column(String(254), nullable=False, index=True)

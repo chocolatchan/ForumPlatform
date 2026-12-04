@@ -697,9 +697,7 @@ async def get_own_profile(
 ) -> JSONResponse:
     """Get detailed private profile for authenticated user."""
     avatar_url = (
-        f"/uploads/images/{ctx.user.avatar_object_key}"
-        if ctx.user.avatar_object_key
-        else None
+        f"/uploads/images/{ctx.user.avatar_object_key}" if ctx.user.avatar_object_key else None
     )
     return JSONResponse(
         status_code=status.HTTP_200_OK,
@@ -732,9 +730,7 @@ async def update_own_profile(
             account.bio = req.bio
 
     avatar_url = (
-        f"/uploads/images/{account.avatar_object_key}"
-        if account.avatar_object_key
-        else None
+        f"/uploads/images/{account.avatar_object_key}" if account.avatar_object_key else None
     )
     return JSONResponse(
         status_code=status.HTTP_200_OK,
@@ -1009,9 +1005,7 @@ async def recovery_request(req: RecoveryRequest, request: Request) -> JSONRespon
                 timestamp=now,
             )
         except EmailDeliveryError as exc:
-            logger.warning(
-                "Recovery OTP delivery failed for account %s: %s", account.id, exc
-            )
+            logger.warning("Recovery OTP delivery failed for account %s: %s", account.id, exc)
             # Safe failure: invalidate the token record if delivery failed
             async with user_db.transaction() as session:
                 await session.execute(
@@ -1048,7 +1042,9 @@ async def recovery_verify(req: RecoveryVerifyRequest, request: Request) -> JSONR
 
     async with user_db.transaction() as session:
         # Find account
-        acc_stmt = select(Account).where(Account.email_normalized == email_normalized).with_for_update()
+        acc_stmt = (
+            select(Account).where(Account.email_normalized == email_normalized).with_for_update()
+        )
         account = (await session.execute(acc_stmt)).scalar_one_or_none()
         if not account or account.is_banned:
             return error_response(
@@ -1313,7 +1309,11 @@ async def change_email_request(
     new_email_norm = new_email_clean.lower()
 
     # Basic email format check
-    if "@" not in new_email_norm or len(new_email_norm) < 3 or "." not in new_email_norm.split("@")[-1]:
+    if (
+        "@" not in new_email_norm
+        or len(new_email_norm) < 3
+        or "." not in new_email_norm.split("@")[-1]
+    ):
         return error_response(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             code="VALIDATION_ERROR",
@@ -1423,9 +1423,7 @@ async def change_email_request(
             timestamp=now,
         )
     except EmailDeliveryError as exc:
-        logger.warning(
-            "Email change OTP delivery failed for account %s: %s", ctx.user.id, exc
-        )
+        logger.warning("Email change OTP delivery failed for account %s: %s", ctx.user.id, exc)
         # Safe failure: invalidate record if delivery failed
         async with user_db.transaction() as session:
             await session.execute(
@@ -1682,9 +1680,7 @@ async def change_email_verify(
     logger.info("Email updated successfully for account %s to %s", ctx.user.id, account.email)
 
     avatar_url = (
-        f"/uploads/images/{account.avatar_object_key}"
-        if account.avatar_object_key
-        else None
+        f"/uploads/images/{account.avatar_object_key}" if account.avatar_object_key else None
     )
     return JSONResponse(
         status_code=status.HTTP_200_OK,
@@ -1959,4 +1955,3 @@ async def get_internal_user_contact(
                 "is_banned": account.is_banned,
             },
         )
-

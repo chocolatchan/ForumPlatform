@@ -183,7 +183,9 @@ async def get_thread_vote(
     current_user: InteractionUser = Depends(get_current_user),
 ) -> dict[str, object]:
     """Return aggregate thread score and the authenticated user's vote state."""
-    return await _read_vote_state(target_type="thread", target_id=thread_id, user_id=current_user.id)
+    return await _read_vote_state(
+        target_type="thread", target_id=thread_id, user_id=current_user.id
+    )
 
 
 @app.get(
@@ -196,7 +198,9 @@ async def get_comment_vote(
     current_user: InteractionUser = Depends(get_current_user),
 ) -> dict[str, object]:
     """Return aggregate comment score and the authenticated user's vote state."""
-    return await _read_vote_state(target_type="comment", target_id=comment_id, user_id=current_user.id)
+    return await _read_vote_state(
+        target_type="comment", target_id=comment_id, user_id=current_user.id
+    )
 
 
 @app.put(

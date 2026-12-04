@@ -14,7 +14,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-POSTGRES_CONTENT_URL = "postgresql+asyncpg://forum_admin:forum_dev_password@localhost:5432/forum_content"
+POSTGRES_CONTENT_URL = (
+    "postgresql+asyncpg://forum_admin:forum_dev_password@localhost:5432/forum_content"
+)
 GATEWAY_BASE_URL = "http://localhost:8000"
 
 
@@ -123,9 +125,13 @@ async def test_postgres_concurrent_linking_vs_cleanup():
     if link_res == "LINKING_WON":
         assert cleanup_res == "CLEANUP_SKIPPED", "Cleanup must skip or not touch locked/linked row"
     elif cleanup_res == "CLEANUP_WON":
-        assert link_res == "LINKING_REJECTED", "Linking must fail when attachment already deleted by cleanup"
+        assert link_res == "LINKING_REJECTED", (
+            "Linking must fail when attachment already deleted by cleanup"
+        )
     else:
-        pytest.fail(f"Unexpected concurrent outcome combination: link={link_res}, cleanup={cleanup_res}")
+        pytest.fail(
+            f"Unexpected concurrent outcome combination: link={link_res}, cleanup={cleanup_res}"
+        )
 
     # Verify final database consistency
     async with db.session() as session:

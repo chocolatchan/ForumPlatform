@@ -43,6 +43,9 @@ UNTRUSTED_CLIENT_HEADERS = {
     "x-forwarded-user-id",
     "x-forwarded-role",
     "x-forwarded-username",
+    "x-forwarded-for",
+    "x-real-ip",
+    "forwarded",
     "x-internal-service-key",
 }
 
@@ -100,9 +103,7 @@ def _declared_content_length(request: Request) -> int | None:
     return value if value >= 0 else None
 
 
-async def _stream_request_body(
-    request: Request, limit: int
-) -> AsyncGenerator[bytes, None]:
+async def _stream_request_body(request: Request, limit: int) -> AsyncGenerator[bytes, None]:
     """Yield incoming request chunks while enforcing a cumulative ceiling.
 
     Nothing is accumulated in memory. If the limit is crossed after upstream
@@ -143,10 +144,14 @@ async def forward_request(
     outgoing_headers = filter_headers(dict(request.headers))
     # Framing belongs to HTTPX once the body becomes a stream. Keeping a
     # client-supplied length would either be wrong or force buffering.
-    outgoing_headers = {
-        k: v for k, v in outgoing_headers.items() if k.lower() != "content-length"
-    }
+    outgoing_headers = {k: v for k, v in outgoing_headers.items() if k.lower() != "content-length"}
     outgoing_headers["X-Request-ID"] = request_id
+
+    # Overwrite any client-supplied forwarding chain. Downstream services only
+    # trust this header when the direct peer is the Gateway.
+    client_host = request.client.host if request.client and request.client.host else None
+    if client_host:
+        outgoing_headers["X-Forwarded-For"] = client_host
 
     # 1. Early rejection only when the declared length is already too large.
     declared_length = _declared_content_length(request)

@@ -508,9 +508,7 @@ async def test_user_internal_route_requires_internal_header():
 
 
 @pytest.mark.parametrize(("app", "method", "path"), INTERNAL_ROUTE_CASES)
-async def test_all_internal_receivers_reject_missing_invalid_and_legacy_headers(
-    app, method, path
-):
+async def test_all_internal_receivers_reject_missing_invalid_and_legacy_headers(app, method, path):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         missing = await client.request(method, path, json={})
@@ -577,7 +575,26 @@ def test_compose_requires_canonical_internal_secret_for_all_services():
         assert environment["INTERNAL_SERVICE_AUTH_BYPASS"] == (
             "${INTERNAL_SERVICE_AUTH_BYPASS:-false}"
         )
+        assert environment["TRUST_FORWARDED_IDENTITY"] == ("${TRUST_FORWARDED_IDENTITY:-false}")
         assert "INTERNAL_SERVICE_KEY" not in environment
+
+
+def test_compose_publishes_only_gateway_and_loopback_test_port():
+    compose = yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))
+    services = compose["services"]
+
+    for service_name in (
+        "content-service",
+        "interaction-service",
+        "moderation-service",
+        "notification-service",
+        "search-service",
+    ):
+        assert "ports" not in services[service_name]
+        assert services[service_name]["expose"]
+
+    assert services["user-service"]["ports"] == ["127.0.0.1:8001:8001"]
+    assert services["gateway"]["ports"] == ["8000:8000"]
 
 
 @pytest.mark.asyncio

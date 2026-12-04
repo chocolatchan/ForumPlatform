@@ -135,10 +135,10 @@ async def test_postgres_real_linking_vs_cleanup_race(monkeypatch, tmp_path):
                         )
                     ).scalar_one()
                     thread_count = (
-                        await session.execute(
-                            select(Thread).where(Thread.title == title)
-                        )
-                    ).scalars().all()
+                        (await session.execute(select(Thread).where(Thread.title == title)))
+                        .scalars()
+                        .all()
+                    )
 
                 assert response.status_code in (201, 400), response.text
                 assert response.status_code != 500
@@ -166,9 +166,7 @@ async def test_postgres_real_linking_vs_cleanup_race(monkeypatch, tmp_path):
     finally:
         content_app.dependency_overrides.clear()
         async with db.transaction() as session:
-            await session.execute(
-                delete(Thread).where(Thread.title.in_(seeded_thread_titles))
-            )
+            await session.execute(delete(Thread).where(Thread.title.in_(seeded_thread_titles)))
             await session.execute(
                 delete(Attachment).where(Attachment.id.in_(seeded_attachment_ids))
             )

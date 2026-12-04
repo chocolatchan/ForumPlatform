@@ -632,7 +632,9 @@ async def test_image_upload_lifecycle_and_validation():
     7. Thread creation links pending attachment and updates status to linked.
     8. Attempting to link another user's attachment or already-linked attachment fails (400).
     """
-    user_id, session_token, csrf_token = await create_test_user_and_session("upload_tester", role="member")
+    user_id, session_token, csrf_token = await create_test_user_and_session(
+        "upload_tester", role="member"
+    )
 
     # Category for thread creation
     cat_id = uuid.uuid4()
@@ -828,7 +830,9 @@ async def test_image_upload_hardening_suite():
         # -------------------------------------------------------------
         # Phase B: File/Metadata Consistency & Rollback on DB Error
         # -------------------------------------------------------------
-        with patch.object(content_db_mod.content_db, "transaction", side_effect=RuntimeError("Simulated DB Crash")):
+        with patch.object(
+            content_db_mod.content_db, "transaction", side_effect=RuntimeError("Simulated DB Crash")
+        ):
             res = await client.post(
                 "/uploads/images",
                 files={"file": ("db_fail.png", valid_png, "image/png")},
@@ -883,6 +887,7 @@ async def test_image_upload_hardening_suite():
             from sqlalchemy import select
 
             from src.services.content.models import Attachment
+
             stmt = select(Attachment).where(Attachment.id == uuid.UUID(att_id))
             att_rec = (await session.execute(stmt)).scalar_one()
             att_rec.thread_id = hidden_th_id
@@ -1013,6 +1018,7 @@ async def test_image_upload_hardening_suite():
 
         # 3. Seed an unexpected file / non-conforming name
         from pathlib import Path
+
         invalid_name_path = (
             Path(content_app_mod.content_settings.storage_local_dir) / "images" / "malicious.sh"
         )
@@ -1033,9 +1039,6 @@ async def test_image_upload_hardening_suite():
         # Clean up temporary test files
         new_orphan_path.unlink(missing_ok=True)
         invalid_name_path.unlink(missing_ok=True)
-
-
-
 
 
 # =============================================================================
@@ -1130,9 +1133,7 @@ async def test_db_failure_unlink_failure_is_recovered_by_reconciliation(monkeypa
 
     transport = ASGITransport(app=content_app)
     with (
-        patch.object(
-            content_db_mod.content_db, "transaction", side_effect=RuntimeError("db down")
-        ),
+        patch.object(content_db_mod.content_db, "transaction", side_effect=RuntimeError("db down")),
         patch.object(content_app_mod, "_remove_stored_file", return_value=False),
     ):
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -1154,9 +1155,7 @@ async def test_db_failure_unlink_failure_is_recovered_by_reconciliation(monkeypa
 
     async with content_db_mod.content_db.session() as session:
         row = (
-            await session.execute(
-                select(Attachment).where(Attachment.object_key == rel_key)
-            )
+            await session.execute(select(Attachment).where(Attachment.object_key == rel_key))
         ).scalar_one_or_none()
     assert row is None
     assert orphan_path.exists()
@@ -1195,9 +1194,7 @@ async def test_cleanup_unlink_failure_is_recovered_by_reconciliation(monkeypatch
         )
 
     with patch.object(content_app_mod, "_remove_stored_file", return_value=False):
-        cleaned = await content_app_mod.cleanup_expired_pending_attachments(
-            max_age_seconds=86400
-        )
+        cleaned = await content_app_mod.cleanup_expired_pending_attachments(max_age_seconds=86400)
     assert cleaned >= 1
     assert file_path.exists()
 
@@ -1336,9 +1333,12 @@ async def test_reconciliation_safety_bounds_and_retry(monkeypatch, tmp_path):
             safety_age_seconds=86400, batch_size=2
         )
     assert not any(p.exists() for p in orphans)
-    assert await content_app_mod.reconcile_orphaned_storage_files(
-        safety_age_seconds=86400, batch_size=2
-    ) == 0
+    assert (
+        await content_app_mod.reconcile_orphaned_storage_files(
+            safety_age_seconds=86400, batch_size=2
+        )
+        == 0
+    )
 
     assert recent.exists()
     assert unexpected.exists()

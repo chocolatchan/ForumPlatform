@@ -115,13 +115,21 @@ uvicorn src.services.notification.app:app --port 8005 --reload
 uvicorn src.services.search.app:app --port 8006 --reload
 ```
 
+> **Compose networking:** only the Gateway (`8000`) is published to all host
+> interfaces. The User Service is bound to `127.0.0.1:8001` for local test
+> helpers; Content, Interaction, Moderation, Notification, and Search are
+> reachable only on the internal `forum_network`. Use the Gateway for all normal
+> traffic. Forwarded identity headers are ignored unless
+> `TRUST_FORWARDED_IDENTITY=true` **and** a valid `X-Internal-Service-Key` is
+> present.
+
 ### 3. Centralized Swagger UI
 Access the interactive public Swagger UI through the Gateway:
 - **Swagger UI:** [http://localhost:8000/docs](http://localhost:8000/docs)
 - **ReDoc:** [http://localhost:8000/redoc](http://localhost:8000/redoc)
 - **Canonical OpenAPI 3.1 Document:** [http://localhost:8000/openapi.json](http://localhost:8000/openapi.json)
 
-The Swagger UI points directly to the Gateway (`http://localhost:8000/api/v1`), exposing all 57 public operations with real database-backed Tier I CRUD integration across all 6 microservices.
+The Swagger UI points directly to the Gateway (`http://localhost:8000/api/v1`), exposing all 63 public operations with real database-backed Tier I CRUD integration across all 6 microservices.
 
 ---
 
@@ -148,9 +156,10 @@ To query the latest OTP via Mailpit REST API:
 ```bash
 curl -s http://localhost:8025/api/v1/messages | python3 -c "import sys, json; msgs = json.load(sys.stdin)['messages']; print(msgs[0]['Snippet'] if msgs else 'No messages')"
 ```
-Or via the local test helper:
+Or via the local test helper (Compose binds the User Service to loopback, and
+the hook requires `ENABLE_TEST_ENDPOINTS=true`, which the dev Compose file sets):
 ```bash
-curl http://localhost:8001/test/otp?recipient=developer@example.test
+curl http://127.0.0.1:8001/test/otp?recipient=developer@example.test
 # -> {"code":"123456"}
 ```
 

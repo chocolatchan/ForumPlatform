@@ -1,0 +1,616 @@
+# Memory — ForumPlatform: Remediation + Hybrid JWT Roadmap
+
+| Field | Value |
+|---|---|
+| Created | 2026-12-04 |
+| Status | **PLANNED — chưa thực hiện** |
+| Scope | Sửa lỗi bảo mật/vận hành hiện có + patch JWT theo phương án 2 (Hybrid/BFF) |
+| Working branch đề xuất | `feature/jwt-hybrid-auth` |
+| Primary files | `src/services/user/`, `src/gateway/`, `src/services/*/auth.py`, `frontend/src/`, `docker-compose.yml`, `pyproject.toml` |
+| Related docs | `README.md`, `src/docs/forum_architecture_decisions_mvp.md`, `src/docs/forum_public_api.openapi.yaml`, `docs/audit/implementation_readiness.md` |
+
+> Đây là file memory để tiếp tục công việc sau này. Trước khi implement, đọc lại file này và cập nhật mục **Progress log** + **Trạng thái phase**.
+
+---
+
+## 1. Mục tiêu
+
+1. Đóng các lỗ hổng hiện tại **trước**, không chờ JWT.
+2. Chuyển client → Gateway sang **access JWT ngắn hạn**.
+3. Giữ **refresh/session opaque** cho vòng đời dài và revocation.
+4. Gateway xác thực JWT rồi cấp **internal JWT** cho service.
+5. Không big-bang; có feature flag, backward compatibility và rollback.
+6. Không lưu access token trong `localStorage`.
+
+---
+
+## 2. Quyết định kỹ thuật đã chốt
+
+| Hạng mục | Quyết định |
+|---|---|
+| Phương án | **Hybrid/BFF (phương án 2)** |
+| Access token | JWT, TTL **10 phút** |
+| Internal token | JWT do Gateway ký, TTL **60 giây**, `aud` theo service |
+| Refresh | Tái sử dụng `forum_session` opaque hiện tại, idle 4h / absolute 24h |
+| Nơi lưu access token | Memory của SPA; secure storage cho mobile |
+| Nơi lưu refresh token | HttpOnly cookie (web) hoặc secure storage (mobile) |
+| Revocation | Session table + Redis denylist theo `sid` |
+| Thuật toán JWT | **EdDSA/Ed25519** khuyến nghị; RS256 là fallback. Tránh HS256 dùng chung secret |
+| Key rotation | Hỗ trợ `kid`, giữ 2 public key trong thời gian chuyển đổi |
+| CSRF | Bearer request không cần CSRF; refresh cookie vẫn được bảo vệ |
+| Feature flags | `AUTH_MODE=cookie|hybrid|jwt`, `TRUST_FORWARDED_IDENTITY=false`, `ENABLE_TEST_ENDPOINTS=false` |
+
+### Claims đề xuất
+
+**Access JWT:**
+
+```json
+{
+  "iss": "forum-user-service",
+  "aud": "forum-api",
+  "sub": "<user-uuid>",
+  "sid": "<session-uuid>",
+  "role": "member",
+  "ver": 3,
+  "jti": "<uuid>",
+  "iat": 1730000000,
+  "nbf": 1730000000,
+  "exp": 1730000600
+}
+```
+
+**Internal JWT:**
+
+```json
+{
+  "iss": "forum-gateway",
+  "aud": "content-service",
+  "sub": "<user-uuid>",
+  "role": "member",
+  "sid": "<session-uuid>",
+  "exp": 1730000060
+}
+```
+
+Không đưa email, password hash, dữ liệu nhạy cảm vào payload.
+
+---
+
+## 3. Trạng thái các phase
+
+| Phase | Nội dung | Status | Gate |
+|---|---|---|---|
+| P0 | Baseline & CI | ✅ Done (2026-12-04) | CI xanh, ADR được review |
+| P1 | Đóng lỗ hổng P0/P1 | ✅ Done (2026-12-04) | Direct spoof bị chặn, port nội bộ đóng |
+| P2 | JWT foundation | ✅ Done (2026-12-04) | JWT unit tests xanh |
+| P3 | User Service phát token | ☐ Not started | Refresh/revoke hoạt động |
+| P4 | Gateway auth boundary | ☐ Not started | Bearer hoạt động, internal JWT đúng |
+| P5 | 5 service dùng internal JWT | ☐ Not started | Không còn trust header thô |
+| P6 | Frontend hybrid | ☐ Not started | Browser E2E xanh, không token trong storage |
+| P7 | Hardening & rollout | ☐ Not started | Staging + rollback drill xanh |
+| P8 | Cleanup | ☐ Not started | Legacy auth đã xóa |
+
+Ước lượng thô: **20–29 dev-days** tuần tự; có thể còn ~3 tuần nếu song song CI/docs/test.
+
+---
+
+## 4. Phase 0 — Baseline & CI
+
+### Việc cần làm
+
+- [x] Tạo branch `feature/jwt-hybrid-auth`.
+- [x] Chốt lại các quyết định ở mục 2.
+- [x] Thêm CI skeleton (`.github/workflows/ci.yml`):
+  - `ruff check`
+  - `ruff format --check`
+  - `pyright`
+  - `pytest` unit/in-process (323 tests)
+  - PostgreSQL service + migration all 6 DB + outbox/email concurrency suites
+  - `docker build` qua Buildx (không chạy full compose trong CI nhanh)
+  - `node --check frontend/src/*.js`
+- [x] Thêm workflow browser E2E riêng (`.github/workflows/e2e.yml`): workflow_dispatch + nightly, dựng compose stack và chạy Playwright.
+- [x] Format baseline 24 file lệch Ruff (`ruff format src tests`).
+- [x] Fix 10 lỗi Ruff trong `scripts/bench_harness.py` và `scripts/run_task_023_*.py`.
+- [x] Ghi baseline test: **399 collected**; **323 passed** cho phạm vi CI unit; các suite cần PostgreSQL/gateway/browser được tách job riêng.
+- [x] Tạo ADR-017 trong `src/docs/forum_architecture_decisions_mvp.md` (trạng thái Proposed).
+- [x] Giữ nguyên ADR-003/ADR-004; ghi rõ JWT chưa thay thế cho tới khi rollout xong.
+- [x] Xác nhận `ruff check src tests scripts` pass, `ruff format --check src tests scripts` pass, `pyright --pythonpath ./venv/bin/python3` 0 lỗi.
+
+### Gate P0
+
+- CI chạy trên PR.
+- Lint/type/test baseline xanh.
+- ADR JWT được review.
+
+---
+
+## 5. Phase 1 — Đóng lỗ hổng cũ (P0/P1)
+
+### 5.1. Chặn spoof identity header
+
+Hiện tại 5 service tin trực tiếp:
+
+```text
+X-Forwarded-User-ID
+X-Forwarded-Role
+X-Forwarded-Username
+```
+
+Việc cần làm:
+
+- [x] Thêm config `TRUST_FORWARDED_IDENTITY=false` mặc định (`src/common/config.py`).
+- [x] Nếu `true`, bắt buộc có `X-Internal-Service-Key` hợp lệ (`src/common/forwarded_identity.py`).
+- [x] Mặc định tắt nhánh trust header; 5 service quay lại xác thực bằng session cookie.
+- [x] Sửa test fixture: `tests/auth_headers.py` + conftest bật trust trong test và gửi kèm key.
+- [x] Thêm test: direct service gửi `X-Forwarded-Role: admin` không có key trả `401`.
+
+### 5.2. Không publish port nội bộ
+
+- [x] Bỏ `ports: "8002:8002"` … `"8006:8006"` trong `docker-compose.yml`.
+- [x] Dùng `expose` cho giao tiếp nội bộ.
+- [x] `8001` bind loopback `"127.0.0.1:8001:8001"` cho test helper.
+- [x] Chỉ Gateway `8000` được public; test compose xác nhận không còn port nội bộ.
+
+### 5.3. Khóa test endpoint OTP
+
+- [x] Thêm `ENABLE_TEST_ENDPOINTS=false` mặc định.
+- [x] `/test/otp` và `/test/reset-rate-limiters` chỉ bật khi flag `true` **và** environment là development/test.
+- [x] Thêm test flag `false` trong development vẫn trả `404`.
+
+### 5.4. Rate limit & proxy IP
+
+- [x] Gateway ghi đè `X-Forwarded-For` bằng peer thật và strip XFF/X-Real-IP/Forwarded do client gửi.
+- [x] `trusted_proxies` hỗ trợ CIDR (`ipaddress.ip_network`).
+- [x] Rate limit hiện có của User Service nhận đúng client IP qua Gateway; chưa thêm limiter thứ hai tại Gateway để tránh double-count. Sẽ làm khi có `/auth/refresh` ở Phase 3/4.
+- [x] `SlidingWindowRateLimiter` dọn key hết hạn định kỳ, tránh phình bộ nhớ.
+- [x] Test: XFF từ proxy tin cậy được dùng, từ peer không tin cậy bị bỏ qua; Gateway overwrite XFF.
+
+### 5.5. Repo hygiene
+
+- [x] `git rm --cached`:
+  - `backups/**/*.dump` + manifest
+  - `scripts/bench_tokens.json`
+  - `#README.md#`
+  - `forum_platform.egg-info/`
+  - `src/forum_platform.egg-info/`
+- [x] Thêm `#*#`, `*.egg-info/`, `*.dump`, `scripts/bench_tokens.json` vào `.gitignore`.
+- [x] File token/dump vẫn còn trên đĩa local nhưng không còn bị Git track.
+- [ ] Rotate 50 token benchmark và kiểm tra dump có dữ liệu thật — cần môi trường chạy thật, để lại trước khi push public.
+
+### 5.6. Dependency & container
+
+- [x] Thêm `constraints.txt` và dùng `-c constraints.txt` trong CI.
+- [x] Thêm `aiosqlite` vào dev dependencies (thiếu trước đây dù test dùng SQLite).
+- [x] Pin digest cho base image `python:3.14-slim`.
+- [x] Thêm `USER forum` non-root; user/notification override root vì entrypoint iptables.
+- [ ] Thêm `mem_limit`/`cpus` cơ bản trong compose — để Phase 7 cùng resource tuning.
+- [x] Giữ `redis` và `pyjwt`; sẽ dùng ở Phase 2/3.
+
+### Gate P1
+
+- Direct service spoof trả `401/403`.
+- Không còn port 8002–8006 public.
+- `/test/otp` trả 404 ngoài môi trường cho phép.
+- Rate limit hoạt động theo client qua Gateway.
+- Repo không còn dump/token bị track.
+
+---
+
+## 6. Phase 2 — JWT foundation
+
+Chưa đổi hành vi login; chỉ thêm hạ tầng token.
+
+- [x] Thêm `pyjwt[crypto]` + `cryptography` vào dependency/`constraints.txt`.
+- [x] Tạo `src/common/jwt_auth.py`:
+  - `sign_access_token(...)`
+  - `verify_access_token(...)`
+  - `sign_internal_token(...)`
+  - `verify_internal_token(...)`
+- [x] Verify chặt:
+  - whitelist `algorithms` (chỉ `EdDSA`/`RS256`, từ chối `HS256` và `alg: none`)
+  - `iss`, `aud`, `exp`, `nbf`, `iat`, `kid`
+  - bắt buộc claim (`require`) và leeway mặc định 30 giây
+- [x] Config trong `BaseServiceSettings`: `JWT_ALGORITHM`, `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_ACCESS_TTL_SECONDS`, `JWT_INTERNAL_TTL_SECONDS`, `JWT_LEEWAY_SECONDS`, `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`, `JWT_KEY_ID`.
+- [x] `build_jwt_config()` fail-fast: production/staging thiếu key hoặc dùng key example/dev sẽ raise `JWTConfigurationError`.
+- [x] Script `scripts/generate_jwt_keys.py` (EdDSA mặc định, RS256 fallback) ghi `.secrets/` đã ignore.
+- [x] Test: valid, expired, nbf tương lai, sai issuer, sai audience, sai signature, `alg: none`, malformed, thiếu claim, `kid` lạ, key rotation, RS256, chặn `HS256`.
+
+### Gate P2
+
+- Unit test JWT xanh.
+- Không route nào bị ảnh hưởng.
+- Pyright/Ruff sạch.
+
+---
+
+## 7. Phase 3 — User Service phát access token
+
+### 7.1. Login
+
+- [ ] `POST /auth/login` trả thêm:
+
+```json
+{
+  "access_token": "...",
+  "token_type": "Bearer",
+  "expires_in": 600,
+  "user": {},
+  "session": {}
+}
+```
+
+- [ ] Vẫn set cookie `forum_session` như cũ.
+- [ ] Cookie tiếp tục là refresh token.
+
+### 7.2. Refresh endpoint
+
+- [ ] Thêm `POST /auth/refresh`.
+- [ ] Nhận refresh token từ cookie `forum_session` hoặc body `refresh_token`.
+- [ ] Kiểm tra:
+  - session tồn tại
+  - chưa revoke
+  - chưa hết idle/absolute timeout
+  - account chưa bị ban
+- [ ] Rotate refresh token:
+  - cập nhật `session_token_hash`
+  - cập nhật `last_seen_at`, `idle_expires_at`
+  - trả access token mới
+- [ ] Xử lý race nhiều tab:
+  - frontend single-flight refresh, hoặc
+  - grace window 30 giây cho token cũ.
+- [ ] Nếu refresh token cũ bị dùng lại sau rotation: revoke toàn bộ session family.
+- [ ] Có thể thêm `refresh_family_id`, `replaced_by` nếu cần reuse detection chắc chắn.
+
+### 7.3. Revocation
+
+Tạo helper dùng chung:
+
+```python
+async def revoke_session(session, reason: str) -> None:
+    # 1. UPDATE sessions SET revoked_at = now()
+    # 2. Redis SET jwt:deny:{session.id} TTL = access_token_ttl
+```
+
+Gọi helper ở:
+
+- [ ] Logout
+- [ ] Reset password
+- [ ] Change password
+- [ ] Role change
+- [ ] Ban account
+
+### 7.4. Denylist
+
+- [ ] Tạo `src/common/token_denylist.py`.
+- [ ] Redis key: `jwt:deny:{sid}`.
+- [ ] TTL bằng thời gian còn lại của access token.
+- [ ] Nếu Redis lỗi:
+  - fallback kiểm tra session DB qua User Service, hoặc
+  - trả `503` cho mutation nhạy cảm.
+- [ ] Test: sau logout, access token cũ bị từ chối ngay.
+
+### 7.5. Giữ tương thích
+
+- [ ] `GET /auth/session` vẫn hoạt động.
+- [ ] Cookie-only flow vẫn hoạt động.
+- [ ] OpenAPI cập nhật schema login/refresh.
+
+### Gate P3
+
+- Login trả access token.
+- Refresh rotation hoạt động.
+- Logout/role change/ban revoke access token ngay.
+- Cookie flow cũ vẫn xanh.
+
+---
+
+## 8. Phase 4 — Gateway thành auth boundary
+
+- [ ] Tạo `src/gateway/auth.py`:
+  - đọc `Authorization: Bearer`
+  - verify access JWT
+  - kiểm tra denylist theo `sid`
+  - trả `401 TOKEN_EXPIRED` / `TOKEN_INVALID` / `403 TOKEN_REVOKED`
+- [ ] Nếu không có Bearer: fallback cookie trong giai đoạn chuyển đổi.
+- [ ] Với Bearer hợp lệ:
+  - bỏ `Authorization` gốc
+  - mint internal JWT
+  - forward qua `Authorization: Bearer <internal>` hoặc `X-Internal-Token`
+- [ ] Không forward access token của client vào mạng nội bộ.
+- [ ] Route public: `/auth/*`, thread/category/search public; không bắt buộc token.
+- [ ] Quyết định hành vi khi token invalid trên route public (khuyến nghị 401 để frontend refresh).
+- [ ] CORS nếu có client ngoài origin:
+  - allowlist origin
+  - cho phép `Authorization`
+  - `credentials: true` nếu dùng refresh cookie.
+- [ ] Rate limit tập trung tại Gateway.
+- [ ] Metrics:
+  - `jwt_verify_success`
+  - `jwt_verify_failure`
+  - `jwt_refresh_total`
+  - `jwt_denylist_hit`
+  - `internal_token_mint_total`
+
+### Gate P4
+
+- Bearer token hợp lệ → service thành công.
+- Token hết hạn → 401.
+- Token bị revoke → 403/401 ngay.
+- Header spoof từ client vẫn bị strip.
+- Gateway không gọi User Service mỗi request ở chế độ JWT.
+- Load test không giảm quá 10% p95.
+
+---
+
+## 9. Phase 5 — Chuyển 5 service sang internal JWT
+
+Áp dụng cho:
+
+- `src/services/content/auth.py`
+- `src/services/interaction/auth.py`
+- `src/services/moderation/auth.py`
+- `src/services/notification/auth.py`
+- `src/services/search/auth.py`
+
+- [ ] Tạo helper dùng chung `src/common/service_auth.py`.
+- [ ] `get_current_user`:
+  1. verify internal JWT bằng public key của Gateway
+  2. kiểm tra `aud` đúng service
+  3. kiểm tra `exp`, `iss`
+  4. trả user context
+- [ ] Bỏ hoàn toàn nhánh tin `X-Forwarded-User-ID` / `X-Forwarded-Role`.
+- [ ] Cookie fallback tạm thời để rollback; gọi User Service `/auth/session`.
+- [ ] `verify_csrf_header`:
+  - bỏ qua nếu dùng internal JWT
+  - giữ nếu dùng cookie fallback
+- [ ] `/internal/events` vẫn dùng `X-Internal-Service-Key`, không đi qua Gateway.
+- [ ] Cập nhật test:
+  - fixture tạo internal JWT
+  - sai audience
+  - expired internal token
+  - direct service không có internal token → 401
+- [ ] Xóa dần test đang dùng `X-Forwarded-*` trực tiếp.
+
+### Gate P5
+
+- Cả 5 service chỉ chấp nhận internal JWT hoặc cookie hợp lệ.
+- Direct call với header giả bị chặn.
+- Không còn code production nào tin identity header thô.
+
+---
+
+## 10. Phase 6 — Frontend hybrid
+
+### `frontend/src/api.js`
+
+- [ ] Thêm `accessToken` trong memory.
+- [ ] Gắn `Authorization: Bearer` cho request cần auth.
+- [ ] Không gửi `Authorization` cho `/auth/login`, `/auth/register`, `/auth/refresh`.
+- [ ] Khi gặp `401 TOKEN_EXPIRED`:
+  - gọi `/auth/refresh` một lần
+  - retry request ban đầu
+  - không retry nếu chính request đó là refresh/login.
+- [ ] Tránh retry POST gây duplicate:
+  - clone body trước khi gửi
+  - hoặc chỉ retry GET/HEAD; POST/PATCH/DELETE dùng `Idempotency-Key`.
+- [ ] Bearer request không cần `X-CSRF-Token`.
+- [ ] Refresh cookie vẫn bảo vệ bằng `SameSite` + CSRF nếu cần.
+- [ ] `credentials: "include"` chỉ cần cho refresh/logout.
+
+### `frontend/src/auth.js`
+
+- [ ] Access token chỉ lưu trong memory.
+- [ ] Không dùng `localStorage`/`sessionStorage`.
+- [ ] Khi app load:
+  - gọi `/auth/refresh`
+  - nếu thành công, lấy user/session
+  - nếu thất bại, hiển thị login.
+- [ ] Logout:
+  - gọi API logout
+  - xóa access token memory
+  - clear auth state.
+- [ ] Khi refresh thất bại:
+  - clear auth
+  - điều hướng login
+  - không loop.
+
+### Test
+
+- [ ] Login → reload trang → refresh thành công.
+- [ ] Access token hết hạn → tự refresh → request thành công.
+- [ ] Refresh token hết hạn → login lại.
+- [ ] Logout → token cũ không dùng được.
+- [ ] Không có token trong localStorage.
+- [ ] 24 browser E2E test hiện tại vẫn xanh.
+- [ ] XSS test vẫn xanh.
+
+### Gate P6
+
+- SPA hoạt động đầy đủ với access token memory + refresh cookie.
+- Không có token trong storage.
+- Không loop refresh.
+- Browser E2E xanh.
+
+---
+
+## 11. Phase 7 — Hardening, docs & rollout
+
+### Docs & contract
+
+- [ ] Cập nhật OpenAPI:
+  - `bearerAuth`
+  - `/auth/refresh`
+  - response schema login
+  - mã lỗi `TOKEN_EXPIRED`, `TOKEN_INVALID`, `TOKEN_REVOKED`
+- [ ] Cập nhật README.
+- [ ] Cập nhật ADR-003/004, thêm ADR-017.
+- [ ] Cập nhật `docs/audit/implementation_readiness.md` theo test thực tế.
+- [ ] Sửa README 57 operations → 63 operations, hoặc dùng số liệu động.
+
+### Security review
+
+- [ ] `alg=none` bị từ chối.
+- [ ] Sai `aud`/`iss` bị từ chối.
+- [ ] Token hết hạn bị từ chối.
+- [ ] Key rotation hoạt động.
+- [ ] Token không xuất hiện trong log.
+- [ ] Direct service spoof bị chặn.
+- [ ] Refresh token reuse bị phát hiện.
+- [ ] Role change/ban có hiệu lực tức thời.
+- [ ] CORS không mở quá rộng.
+
+### Load & observability
+
+- [ ] So sánh p95 auth path trước/sau JWT.
+- [ ] Kiểm tra ký internal token không thành bottleneck.
+- [ ] Dashboard/metrics cho:
+  - login success/failure
+  - refresh success/failure
+  - token verify failure
+  - denylist hit
+  - 401/403 rate.
+
+### Rollout
+
+1. User Service phát token, vẫn giữ cookie.
+2. Gateway verify Bearer nhưng mặc định vẫn cho cookie.
+3. 5 service nhận internal JWT, vẫn fallback cookie.
+4. Frontend chuyển sang access token.
+5. Bật enforcement: `AUTH_MODE=jwt` hoặc `JWT_REQUIRED=true`.
+6. Sau một release ổn định, xóa cookie fallback.
+
+Feature flags đề xuất:
+
+```env
+AUTH_MODE=cookie            # cookie | hybrid | jwt
+JWT_ACCESS_TTL_SECONDS=600
+JWT_INTERNAL_TTL_SECONDS=60
+TRUST_FORWARDED_IDENTITY=false
+ENABLE_TEST_ENDPOINTS=false
+```
+
+### Rollback
+
+- [ ] Đổi `AUTH_MODE=cookie`.
+- [ ] Giữ nguyên session table và cookie cũ.
+- [ ] Không có migration phá hủy dữ liệu.
+- [ ] Giữ key cũ trong một chu kỳ.
+- [ ] Diễn tập rollback trước khi production.
+
+### Gate P7
+
+- Staging soak test xanh.
+- Rollback drill thành công.
+- Không có regression bảo mật.
+- Docs/contract khớp code.
+
+---
+
+## 12. Phase 8 — Cleanup
+
+- [ ] Xóa nhánh trust `X-Forwarded-*` khỏi 5 service.
+- [ ] Xóa cookie fallback nếu không còn cần.
+- [ ] Xóa code/test/config deprecated.
+- [ ] Chốt ADR-017.
+- [ ] Cập nhật audit cuối.
+- [ ] Đóng các ticket P0/P1 còn lại.
+
+---
+
+## 13. Ma trận test bắt buộc
+
+| Nhóm test | Nội dung |
+|---|---|
+| JWT unit | valid, expired, nbf, wrong iss/aud, wrong signature, alg none, kid |
+| User auth | login trả token, refresh rotation, logout revoke, refresh reuse |
+| Revocation | role change, ban, password reset, change password |
+| Gateway | Bearer pass, expired, revoked, invalid, public route, cookie fallback |
+| Service auth | internal JWT đúng/sai audience, direct spoof header bị chặn |
+| Frontend | login, reload, refresh, 401 retry, logout, no storage token |
+| Browser E2E | 24 test hiện tại + luồng refresh/logout |
+| Security | direct port, token leakage, CORS, rate limit, clock skew |
+| Load | auth path p95, gateway signing, Redis denylist latency |
+| Contract | OpenAPI security scheme và response schema |
+
+---
+
+## 14. Mapping lỗi cũ → phase
+
+| Lỗi cũ | Xử lý ở |
+|---|---|
+| Trusted header spoof | P1 (containment) + P4/P5 (fix triệt để) |
+| Publish port nội bộ | P1 |
+| `/test/otp` lộ | P1 |
+| Rate limit Gateway / XFF | P1 + P4 |
+| Dump/token bị track | P1 |
+| Không CI | P0 |
+| Ruff/format drift | P0 |
+| Docs drift | P7 |
+| Thiếu lockfile / root container | P1 + P7 |
+| Redis/pyjwt chưa dùng | P2/P3 |
+| SQLite hacks trong production code | P8/backlog |
+| Thiếu purge job | P8/backlog |
+| Observability cơ bản | P7 |
+
+---
+
+## 15. Definition of Done
+
+1. Không service nào tin identity header thô.
+2. Không publish port 8001–8006 ra ngoài.
+3. Access token được verify chặt ở Gateway.
+4. Refresh token rotate và revoke được.
+5. Logout/role change/ban có hiệu lực tức thời.
+6. SPA không lưu token trong localStorage.
+7. Direct service spoof bị chặn.
+8. Test JWT + revocation + browser E2E xanh.
+9. CI chạy lint/type/test/docker build.
+10. OpenAPI, README, ADR, audit khớp code.
+11. Rollback drill thành công.
+
+---
+
+## 16. Thứ tự PR đề xuất
+
+1. `chore/ci-and-format-baseline`
+2. `fix/security-p0-containment`
+3. `chore/repo-hygiene`
+4. `feat/jwt-foundation`
+5. `feat/user-jwt-issuance`
+6. `feat/gateway-jwt-auth`
+7. `feat/services-internal-jwt`
+8. `feat/frontend-hybrid-auth`
+9. `docs/jwt-and-security-hardening`
+10. `chore/remove-legacy-auth-fallback`
+
+Mỗi PR nhỏ, có test, rollback độc lập.
+
+---
+
+## 17. Next action
+
+Phase 0, Phase 1 và Phase 2 đã hoàn tất. Bước tiếp theo là **Phase 3 — User Service phát access token**:
+
+- [ ] `POST /auth/login` trả `access_token`, `token_type`, `expires_in` bên cạnh cookie `forum_session` như cũ.
+- [ ] Thêm `POST /auth/refresh`: đọc refresh cookie/body, kiểm tra session + ban + timeout, rotate refresh token, trả access token mới.
+- [ ] Single-flight/grace window cho nhiều tab; phát hiện reuse token cũ và revoke session family.
+- [ ] Helper `revoke_session(session, reason)`: cập nhật DB + Redis denylist `jwt:deny:{sid}`.
+- [ ] Gọi revoke ở logout/reset password/change password/role change/ban.
+- [ ] Giữ tương thích `GET /auth/session` và cookie-only flow.
+- [ ] Gate P3: login trả token, rotation hoạt động, revoke có hiệu lực ngay, cookie flow cũ vẫn xanh.
+
+Phase 2 chưa đổi hành vi login; cookie/session flow hiện tại vẫn là mặc định. Hai việc Phase 1 còn để lại (rotate benchmark token, kiểm tra dump, `mem_limit`/`cpus`) được ghi ở mục 5.5/5.6 và sẽ xử lý trước khi push public hoặc trong Phase 7.
+
+---
+
+## 18. Progress log
+
+| Date | Phase | Status | Notes |
+|---|---|---|---|
+| 2026-12-04 | Plan | Created | Roadmap được export thành file memory; chưa thay đổi code |
+| 2026-12-04 | P0 | Done | Branch `feature/jwt-hybrid-auth`; CI `.github/workflows/ci.yml` + `.github/workflows/e2e.yml`; format 24 file; fix Ruff scripts; ADR-017 Proposed; baseline 399 collected / 323 unit pass; pyright 0 lỗi |
+| 2026-12-04 | P0 | Notes | CI unit loại trừ suite cần PostgreSQL/gateway/Playwright; các suite đó chạy ở job `postgres` hoặc workflow E2E riêng. Chưa thêm lockfile/digest/non-root — để Phase 1. |
+| 2026-12-04 | P1 | Done | `trust_forwarded_identity` mặc định false + helper `src/common/forwarded_identity.py` yêu cầu internal key; 5 service hết tin header thô. Compose chỉ publish Gateway 8000 + User loopback 8001; 8002–8006 dùng `expose`. `ENABLE_TEST_ENDPOINTS` mặc định false. Gateway overwrite `X-Forwarded-For`, strip XFF/X-Real-IP/Forwarded; `trusted_proxies` hỗ trợ CIDR; limiter dọn key hết hạn. `git rm --cached` 26 file nhạy cảm + `.gitignore`; `constraints.txt`; base image pin digest; non-root `USER forum` (user/notification override root cho iptables). Gates: 334 unit passed (loại PG/browser), Ruff sạch 121 file, Pyright 0 lỗi, YAML OK. |
+| 2026-12-04 | P1 | Notes | Chưa rotate 50 token benchmark / kiểm tra dump thật (cần môi trường chạy thật) và chưa thêm `mem_limit`/`cpus` (để Phase 7). Code thay đổi vẫn uncommitted trên `feature/jwt-hybrid-auth`. |
+| 2026-12-04 | P2 | Done | `src/common/jwt_auth.py`: access/internal token, whitelist EdDSA/RS256, bắt buộc `exp/iat/nbf/iss/aud/sub/jti/type`, xác thực `kid` + key rotation, `JWTConfigurationError` cho production thiếu/example key. Config JWT thêm vào `BaseServiceSettings`; `scripts/generate_jwt_keys.py`; `.env.example` + `constraints.txt` (`cryptography==51.0.1`). 22 JWT unit tests pass; Pyright/Ruff sạch. Chưa đổi login/route nào. |
+| 2026-12-04 | P2 | Notes | Chưa dùng JWT ở runtime; Phase 3 mới phát access token. `JWT_PRIVATE_KEY`/`JWT_PUBLIC_KEY` để trống ở dev, production fail-fast khi build config. |

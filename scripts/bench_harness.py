@@ -91,7 +91,11 @@ async def collect_outbox_queue_metrics() -> dict[str, Any]:
         ]:
             try:
                 resp = await client.get(f"http://localhost:{port}/metrics")
-                lines = [l for l in resp.text.splitlines() if "outbox" in l or "database_pool" in l]
+                lines = [
+                    line
+                    for line in resp.text.splitlines()
+                    if "outbox" in line or "database_pool" in line
+                ]
                 out[s] = lines[:10]
             except Exception as e:
                 out[s] = [f"error: {e}"]
@@ -262,7 +266,8 @@ class BenchHarness:
             for fname in ["raw_requests.jsonl", "summary.json", "manifest.json"]:
                 p = os.path.join(self.out_dir, fname)
                 if os.path.exists(p):
-                    h = hashlib.sha256(open(p, "rb").read()).hexdigest()
+                    with open(p, "rb") as artifact:
+                        h = hashlib.sha256(artifact.read()).hexdigest()
                     f.write(f"{h}  {fname}\n")
 
         print(f"\n[BenchHarness] Raw evidence preserved in: {self.out_dir}")

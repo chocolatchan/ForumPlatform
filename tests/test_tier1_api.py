@@ -14,6 +14,7 @@ from src.services.moderation.app import app as moderation_app
 from src.services.notification.app import app as notification_app
 from src.services.search.app import app as search_app
 from src.services.user.app import app as user_app
+from tests.auth_headers import internal_service_key_headers
 
 
 @pytest.mark.asyncio
@@ -219,6 +220,7 @@ async def test_request_validation_failures_return_canonical_422():
     async with AsyncClient(transport=transport_interaction, base_url="http://test") as client:
         # Invalid vote value (0 instead of 1 or -1) with test identity headers
         test_headers = {
+            **internal_service_key_headers(),
             "X-Forwarded-User-ID": "00000000-0000-0000-0000-000000000001",
             "X-Forwarded-Role": "member",
             "X-Forwarded-Username": "test_member",

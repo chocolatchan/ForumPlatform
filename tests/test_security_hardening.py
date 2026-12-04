@@ -412,8 +412,10 @@ async def test_test_endpoints_allowed_in_development_and_test():
     """Verify the hooks remain available when development/test is explicit."""
     transport = ASGITransport(app=user_app)
     orig_env = user_settings.environment
+    orig_flag = user_settings.enable_test_endpoints
     test_recipient = "test-route@example.test"
     try:
+        user_settings.enable_test_endpoints = True
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             for environment in ("development", "test"):
                 user_settings.environment = environment
@@ -432,7 +434,24 @@ async def test_test_endpoints_allowed_in_development_and_test():
                 assert otp_response.json() == {"code": "123456"}
     finally:
         user_settings.environment = orig_env
+        user_settings.enable_test_endpoints = orig_flag
         otp_delivery_sink.clear()
+
+
+@pytest.mark.asyncio
+async def test_test_endpoints_blocked_when_flag_disabled():
+    """Verify the explicit ENABLE_TEST_ENDPOINTS flag gates hooks even in development."""
+    transport = ASGITransport(app=user_app)
+    orig_flag = user_settings.enable_test_endpoints
+    try:
+        user_settings.enable_test_endpoints = False
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            assert (await client.post("/test/reset-rate-limiters")).status_code == 404
+            assert (
+                await client.get("/test/otp?recipient=test-route@example.test")
+            ).status_code == 404
+    finally:
+        user_settings.enable_test_endpoints = orig_flag
 
 
 @pytest.mark.asyncio

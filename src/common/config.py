@@ -38,10 +38,37 @@ class BaseServiceSettings(BaseSettings):
             "explicitly development or test. Missing or other environments are rejected."
         ),
     )
+    trust_forwarded_identity: bool = Field(
+        default=False,
+        description=(
+            "Trust X-Forwarded-User-ID / X-Forwarded-Role only when the request also "
+            "carries a valid internal service key. Disabled by default."
+        ),
+    )
     trusted_proxies: list[str] = Field(
         default_factory=lambda: ["127.0.0.1", "::1", "gateway"],
         description="List of trusted reverse proxy IPs / hostnames for X-Forwarded-For parsing",
     )
+
+    # JWT signing/verification (ADR-017, hybrid/BFF rollout)
+    jwt_algorithm: str = Field(
+        default="EdDSA",
+        description="Asymmetric JWT algorithm. Allowed: EdDSA or RS256.",
+    )
+    jwt_issuer: str = Field(default="forumplatform")
+    jwt_audience: str = Field(default="forum-api")
+    jwt_access_ttl_seconds: int = Field(default=600, ge=30, le=3600)
+    jwt_internal_ttl_seconds: int = Field(default=60, ge=5, le=600)
+    jwt_leeway_seconds: int = Field(default=30, ge=0, le=300)
+    jwt_private_key: str = Field(
+        default="",
+        description="PEM-encoded private key used to sign tokens. Required outside dev/test.",
+    )
+    jwt_public_key: str = Field(
+        default="",
+        description="PEM-encoded public key used to verify tokens.",
+    )
+    jwt_key_id: str = Field(default="dev-key-1", description="Key identifier for rotation.")
 
     # Inter-service base URLs
     user_service_url: str = Field(default="http://localhost:8001")

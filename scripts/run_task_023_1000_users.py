@@ -57,7 +57,7 @@ async def run_1000_user_validation():
     # Define User Journeys
     # 1,000 concurrent user sessions executing a cycle of actions with realistic think time (1.0 to 3.0 seconds).
     # Total duration of simulation: 60 seconds of sustained activity with 1,000 concurrent user tasks.
-    SEARCH_TERMS = [
+    search_terms = [
         "FastAPI",
         "Docker",
         "PostgreSQL",
@@ -116,7 +116,7 @@ async def run_1000_user_validation():
                         status = resp.status_code
                     elif action_choice < 0.85:
                         # 20% Search
-                        query = random.choice(SEARCH_TERMS)
+                        query = random.choice(search_terms)
                         method = "GET"
                         path = f"/api/v1/search?q={query}"
                         resp = await client.get(path)

@@ -47,6 +47,7 @@ from src.services.search.models import SearchDocument
 from src.services.user.app import app as user_app
 from src.services.user.models import Account
 from src.services.user.models import Base as UserBase
+from tests.auth_headers import internal_service_key_headers
 
 TEST_DB_PATH = "/tmp/test_forum_tier1_crud.db"
 TEST_DB_URL = f"sqlite+aiosqlite:///{TEST_DB_PATH}"
@@ -226,6 +227,7 @@ async def test_user_service_crud_lifecycle():
 async def test_content_service_crud_lifecycle():
     """Verify Content Service: Create Category -> Read List/Item -> Update -> 409 conflict -> 404 missing."""
     admin_headers = {
+        **internal_service_key_headers(),
         "X-Forwarded-User-ID": str(uuid.uuid4()),
         "X-Forwarded-Role": "admin",
         "X-Forwarded-Username": "admin_test",
@@ -296,6 +298,7 @@ async def test_interaction_service_crud_lifecycle():
     from src.services.interaction.app import set_content_http_client
 
     user_headers = {
+        **internal_service_key_headers(),
         "X-Forwarded-User-ID": str(uuid.uuid4()),
         "X-Forwarded-Role": "member",
         "X-Forwarded-Username": "member_test",
@@ -359,11 +362,13 @@ async def test_moderation_service_crud_lifecycle():
     from src.services.moderation.app import set_content_http_client
 
     member_headers = {
+        **internal_service_key_headers(),
         "X-Forwarded-User-ID": str(uuid.uuid4()),
         "X-Forwarded-Role": "member",
         "X-Forwarded-Username": "member_reporter",
     }
     mod_headers = {
+        **internal_service_key_headers(),
         "X-Forwarded-User-ID": str(uuid.uuid4()),
         "X-Forwarded-Role": "moderator",
         "X-Forwarded-Username": "mod_agent",

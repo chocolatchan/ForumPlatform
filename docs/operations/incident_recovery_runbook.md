@@ -60,9 +60,11 @@ When `outbox_worker_dead_letter_total > 0`:
    SET status = 'pending', attempts = 0, next_retry_at = NOW()
    WHERE id = '<EVENT_UUID>';
    ```
-4. Verify worker picks up the event via `/metrics`:
+4. Verify worker picks up the event via `/metrics` (Compose does not publish
+   internal service ports to the host):
    ```bash
-   curl -s http://localhost:8002/metrics | grep "outbox_worker_delivered_total"
+   docker exec forum_content_service \
+     curl -s http://localhost:8002/metrics | grep "outbox_worker_delivered_total"
    ```
 
 ---

@@ -1252,8 +1252,7 @@ async def test_change_email_request_requires_password():
         assert missing_res.status_code == 422
         assert missing_res.json()["error"]["code"] == "VALIDATION_ERROR"
         assert any(
-            detail["field"] == "password"
-            for detail in missing_res.json()["error"]["details"]
+            detail["field"] == "password" for detail in missing_res.json()["error"]["details"]
         )
 
         # Explicit null -> schema validation.
@@ -1285,9 +1284,9 @@ async def test_change_email_request_requires_password():
 
     # The generated OpenAPI body schema marks password as required.
     schema = user_app.openapi()
-    request_schema = schema["paths"]["/profile/change-email/request"]["post"][
-        "requestBody"
-    ]["content"]["application/json"]["schema"]
+    request_schema = schema["paths"]["/profile/change-email/request"]["post"]["requestBody"][
+        "content"
+    ]["application/json"]["schema"]
     if "$ref" in request_schema:
         component = request_schema["$ref"].rsplit("/", 1)[-1]
         request_schema = schema["components"]["schemas"][component]

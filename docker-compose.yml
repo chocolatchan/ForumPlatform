@@ -79,6 +79,8 @@ services:
     entrypoint: ["/app/scripts/network/smtp_egress_guard.sh"]
     cap_add:
       - NET_ADMIN
+    # The egress guard installs iptables rules before dropping privileges.
+    user: "0:0"
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-forum_admin}:${POSTGRES_PASSWORD:-forum_dev_password}@postgres:5432/forum_users
       DATABASE_USERS_URL: postgresql+asyncpg://${POSTGRES_USER:-forum_admin}:${POSTGRES_PASSWORD:-forum_dev_password}@postgres:5432/forum_users
@@ -99,8 +101,11 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
+      ENABLE_TEST_ENDPOINTS: ${ENABLE_TEST_ENDPOINTS:-true}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1,172.28.0.10}
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     depends_on:
       postgres:
         condition: service_healthy
@@ -134,8 +139,9 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
-    ports:
-      - "8002:8002"
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
+    expose:
+      - "8002"
     volumes:
       - content_uploads:/app/uploads
     depends_on:
@@ -169,8 +175,9 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
-    ports:
-      - "8003:8003"
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
+    expose:
+      - "8003"
     depends_on:
       postgres:
         condition: service_healthy
@@ -202,8 +209,9 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
-    ports:
-      - "8004:8004"
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
+    expose:
+      - "8004"
     depends_on:
       postgres:
         condition: service_healthy
@@ -225,6 +233,8 @@ services:
     entrypoint: ["/app/scripts/network/smtp_egress_guard.sh"]
     cap_add:
       - NET_ADMIN
+    # The egress guard installs iptables rules before dropping privileges.
+    user: "0:0"
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-forum_admin}:${POSTGRES_PASSWORD:-forum_dev_password}@postgres:5432/forum_notifications
       REDIS_URL: redis://redis:6379/0
@@ -238,10 +248,11 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
       <<: *email-environment
       EMAIL_WORKER_LEASE_TIMEOUT_SECONDS: ${EMAIL_WORKER_LEASE_TIMEOUT_SECONDS:-300}
-    ports:
-      - "8005:8005"
+    expose:
+      - "8005"
     depends_on:
       postgres:
         condition: service_healthy
@@ -275,8 +286,9 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
-    ports:
-      - "8006:8006"
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
+    expose:
+      - "8006"
     depends_on:
       postgres:
         condition: service_healthy
@@ -324,11 +336,15 @@ services:
       timeout: 5s
       retries: 3
     networks:
-      - forum_network
+      forum_network:
+        ipv4_address: 172.28.0.10
 
 networks:
   forum_network:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
 
 volumes:
   postgres_data:

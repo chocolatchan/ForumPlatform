@@ -50,7 +50,7 @@ class NotificationSettings(BaseServiceSettings):
     )
     email_worker_lease_timeout_seconds: int = Field(
         default=300,
-        description="Seconds before a 'sending' row is considered an orphaned lease and eligible for recovery."
+        description="Seconds before a 'sending' row is considered an orphaned lease and eligible for recovery.",
     )
 
     @model_validator(mode="after")

@@ -139,7 +139,9 @@ async def dispatch_single_email(delivery: EmailDelivery) -> None:
     raise ValueError(f"Unknown email delivery backend: '{backend}'")
 
 
-def calculate_email_backoff(attempt: int, base_delay: float = 2.0, max_delay: float = 60.0) -> float:
+def calculate_email_backoff(
+    attempt: int, base_delay: float = 2.0, max_delay: float = 60.0
+) -> float:
     """Calculate exponential backoff with randomized jitter in [0.5, 1.5]."""
     delay = min(max_delay, base_delay * (2 ** max(0, attempt - 1)))
     jitter = random.uniform(0.5, 1.5)
@@ -162,9 +164,7 @@ class EmailDispatchWorker:
             else notification_settings.email_worker_poll_interval
         )
         self.batch_size = (
-            batch_size
-            if batch_size is not None
-            else notification_settings.email_worker_batch_size
+            batch_size if batch_size is not None else notification_settings.email_worker_batch_size
         )
         self._running = False
         self._task: asyncio.Task | None = None
@@ -242,7 +242,9 @@ class EmailDispatchWorker:
         delivery semantics.
         """
         now = datetime.now(UTC)
-        lease_cutoff = now - timedelta(seconds=notification_settings.email_worker_lease_timeout_seconds)
+        lease_cutoff = now - timedelta(
+            seconds=notification_settings.email_worker_lease_timeout_seconds
+        )
         recovered = 0
 
         async with self.db.transaction() as session:
@@ -270,7 +272,8 @@ class EmailDispatchWorker:
                     row.status = "dead_letter"
                     logger.error(
                         "Email delivery %s moved to dead_letter via lease recovery: attempts=%d",
-                        row.id, row.attempts,
+                        row.id,
+                        row.attempts,
                     )
                 else:
                     row.status = "failed"
@@ -278,7 +281,10 @@ class EmailDispatchWorker:
                     row.next_attempt_at = now + timedelta(seconds=backoff)
                     logger.warning(
                         "Email delivery %s recovered from stale lease: attempts=%d/%d, retry in %.1fs",
-                        row.id, row.attempts, row.max_attempts, backoff,
+                        row.id,
+                        row.attempts,
+                        row.max_attempts,
+                        backoff,
                     )
                 recovered += 1
 

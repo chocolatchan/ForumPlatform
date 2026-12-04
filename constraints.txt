@@ -1,0 +1,29 @@
+# Pinned direct dependencies for reproducible CI and development installs.
+# Transitive dependencies are intentionally left to the resolver.
+#
+# Usage: pip install -e ".[dev]" -c constraints.txt
+
+# Runtime
+fastapi==0.143.1
+pydantic==2.14.1
+pydantic-settings==2.16.0
+uvicorn[standard]==0.54.0
+SQLAlchemy[asyncio]==2.1.5
+greenlet==3.5.6
+asyncpg==0.32.0
+alembic==1.20.0
+argon2-cffi==25.1.0
+PyJWT==2.15.1
+cryptography==51.0.1
+redis==8.1.0
+python-multipart==0.0.32
+httpx==0.28.1
+pillow==13.0.0
+
+# Development / test
+pytest==9.1.1
+pytest-asyncio==1.4.0
+ruff==0.17.1
+pyright==1.1.414
+PyYAML==6.0.3
+aiosqlite==0.22.1

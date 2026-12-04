@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 from fastapi import Depends, HTTPException, Request, status
 
+from src.common.forwarded_identity import resolve_forwarded_identity
 from src.common.internal_auth import verify_internal_service_request
 from src.services.notification.config import notification_settings
 from src.services.user.security import verify_csrf_token
@@ -43,18 +44,13 @@ async def get_current_user(request: Request) -> NotificationUser:
     cookie_name = notification_settings.session_cookie_name
     session_token = request.cookies.get(cookie_name)
 
-    # Check for trusted forwarded headers if gateway resolved it internally
-    trusted_user_id = request.headers.get("X-Forwarded-User-ID")
-    trusted_role = request.headers.get("X-Forwarded-Role")
-    if trusted_user_id and trusted_role:
-        try:
-            return NotificationUser(
-                id=uuid.UUID(trusted_user_id),
-                username=request.headers.get("X-Forwarded-Username", "user"),
-                role=trusted_role,
-            )
-        except ValueError:
-            pass
+    forwarded = resolve_forwarded_identity(request, notification_settings)
+    if forwarded is not None:
+        return NotificationUser(
+            id=forwarded.user_id,
+            username=forwarded.username,
+            role=forwarded.role,
+        )
 
     if not session_token:
         raise HTTPException(

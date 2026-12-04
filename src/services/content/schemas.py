@@ -126,4 +126,3 @@ class AttachmentResponse(BaseModel):
     mime_type: str
     status: str
     created_at: datetime
-

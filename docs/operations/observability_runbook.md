@@ -9,13 +9,21 @@
 ## 1. Metrics Exposition Architecture
 
 Every service exposes a standardized Prometheus text-format endpoint at `/metrics`:
-- **API Gateway:** `http://localhost:8000/metrics`
-- **User Service:** `http://localhost:8001/metrics`
-- **Content Service:** `http://localhost:8002/metrics`
-- **Interaction Service:** `http://localhost:8003/metrics`
-- **Moderation Service:** `http://localhost:8004/metrics`
-- **Notification Service:** `http://localhost:8005/metrics`
-- **Search Service:** `http://localhost:8006/metrics`
+- **API Gateway:** `http://localhost:8000/metrics` (the only host-published port)
+- **User Service:** `http://user-service:8001/metrics`
+- **Content Service:** `http://content-service:8002/metrics`
+- **Interaction Service:** `http://interaction-service:8003/metrics`
+- **Moderation Service:** `http://moderation-service:8004/metrics`
+- **Notification Service:** `http://notification-service:8005/metrics`
+- **Search Service:** `http://search-service:8006/metrics`
+
+Internal service ports are not published to the host. Scrape them from a
+Prometheus container attached to `forum_network`, or from the host with:
+
+```bash
+docker exec forum_content_service curl -s http://localhost:8002/metrics
+docker exec forum_notification_service curl -s http://localhost:8005/metrics
+```
 
 The metrics layer is implemented in [`src/common/metrics.py`](file:///home/chocolat/Documents/Project/ForumPlatform/src/common/metrics.py) with zero external C-dependencies, ensuring thread-safe, low-overhead in-memory aggregation.
 

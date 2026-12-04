@@ -73,7 +73,8 @@ async def run_soak_test():
     limits = httpx.Limits(max_connections=100, max_keepalive_connections=50)
     timeout = httpx.Timeout(10.0, connect=5.0)
 
-    raw_file = open(os.path.join(harness.out_dir, "raw_requests.jsonl"), "w")
+    # The stream must stay open across concurrent worker and monitor tasks.
+    raw_file = open(os.path.join(harness.out_dir, "raw_requests.jsonl"), "w")  # noqa: SIM115
 
     async with httpx.AsyncClient(base_url=GATEWAY_URL, limits=limits, timeout=timeout) as client:
         # Worker function
@@ -164,10 +165,10 @@ async def run_soak_test():
                 w_reqs = len(now_records)
                 w_lats = sorted(r["latency_ms"] for r in now_records) if now_records else []
 
-                def p(pct):
-                    if not w_lats:
+                def p(pct, lats=w_lats):
+                    if not lats:
                         return 0.0
-                    return w_lats[int((len(w_lats) - 1) * (pct / 100.0))]
+                    return lats[int((len(lats) - 1) * (pct / 100.0))]
 
                 w_rps = w_reqs / 60.0
                 p50, p95, p99 = p(50), p(95), p(99)

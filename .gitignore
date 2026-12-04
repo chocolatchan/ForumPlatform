@@ -7,6 +7,16 @@ venv/
 __pycache__/
 *.py[cod]
 *$py.class
+*.egg-info/
+
+# Editor / shell backups and local benchmark credentials
+\#*#
+scripts/bench_tokens.json
+*.dump
+/backups/
+
+# Locally generated secrets (JWT keypairs, etc.)
+.secrets/
 
 # Benchmark raw traces
 docs/audit/performance/**/*.jsonl

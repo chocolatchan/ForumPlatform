@@ -415,4 +415,3 @@ class EventHandlerRegistry:
                 "rendered_email": rendered,
             }
         ]
-

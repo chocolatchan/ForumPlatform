@@ -1,0 +1,159 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
+  # Deterministic non-production secret for tests that import settings at module load.
+  INTERNAL_SERVICE_SECRET: ci-internal-service-secret-0123456789abcdef
+
+jobs:
+  quality:
+    name: Lint, format and types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" -c constraints.txt
+
+      - name: Ruff check
+        run: python -m ruff check src tests scripts
+
+      - name: Ruff format check
+        run: python -m ruff format --check src tests scripts
+
+      - name: Pyright
+        run: python -m pyright --pythonpath "$(which python)"
+
+      - name: Frontend syntax check
+        run: |
+          node --check frontend/src/api.js
+          node --check frontend/src/auth.js
+          node --check frontend/src/app.js
+
+  unit:
+    name: Unit and in-process integration tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" -c constraints.txt
+
+      # Files excluded here need a live PostgreSQL, a running Compose stack, or a
+      # Playwright browser. They run in the postgres / e2e workflows instead.
+      - name: Pytest (unit and in-process)
+        run: |
+          python -m pytest -q \
+            --ignore=tests/test_browser_e2e.py \
+            --ignore=tests/test_avatar_email_change_pg.py \
+            --ignore=tests/test_concurrency_postgres.py \
+            --ignore=tests/test_recovery_concurrency_pg.py \
+            --ignore=tests/test_attachment_concurrency_pg.py \
+            --ignore=tests/test_email_worker_lease_pg.py \
+            --ignore=tests/test_outbox_hardening.py \
+            --ignore=tests/test_outbox_concurrency_live.py \
+            --ignore=tests/test_staging_operational_readiness.py
+
+  postgres:
+    name: PostgreSQL migrations and concurrency tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: forum_admin
+          POSTGRES_PASSWORD: forum_dev_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U forum_admin"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: forum_dev_password
+      DATABASE_USERS_URL: postgresql+asyncpg://forum_admin:forum_dev_password@localhost:5432/test_users
+      DATABASE_CONTENT_URL: postgresql+asyncpg://forum_admin:forum_dev_password@localhost:5432/test_content
+      DATABASE_INTERACTIONS_URL: postgresql+asyncpg://forum_admin:forum_dev_password@localhost:5432/test_interactions
+      DATABASE_MODERATION_URL: postgresql+asyncpg://forum_admin:forum_dev_password@localhost:5432/test_moderation
+      DATABASE_NOTIFICATIONS_URL: postgresql+asyncpg://forum_admin:forum_dev_password@localhost:5432/test_notifications
+      DATABASE_SEARCH_URL: postgresql+asyncpg://forum_admin:forum_dev_password@localhost:5432/test_search
+      TEST_CONTENT_DATABASE_URL: postgresql+asyncpg://forum_admin:forum_dev_password@localhost:5432/test_content
+      TEST_NOTIFICATIONS_DATABASE_URL: postgresql+asyncpg://forum_admin:forum_dev_password@localhost:5432/test_notifications
+      TEST_SEARCH_DATABASE_URL: postgresql+asyncpg://forum_admin:forum_dev_password@localhost:5432/test_search
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" -c constraints.txt
+
+      - name: Create disposable test databases
+        run: |
+          for db in test_users test_content test_interactions test_moderation test_notifications test_search; do
+            createdb -h localhost -U forum_admin "$db"
+          done
+
+      - name: Apply all migrations
+        run: python scripts/migrate.py upgrade all
+
+      - name: Run PostgreSQL-backed suites
+        run: |
+          python -m pytest -q \
+            tests/test_outbox_hardening.py \
+            tests/test_outbox_concurrency_live.py \
+            tests/test_email_worker_lease_pg.py
+
+  docker-build:
+    name: Docker image build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build application image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: forum-platform:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,0 +1,67 @@
+name: Browser E2E
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Nightly at 02:00 UTC so browser drift is caught without slowing every PR.
+    - cron: "0 2 * * *"
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Playwright against Docker Compose stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" -c constraints.txt
+          python -m pip install playwright
+
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+
+      - name: Start stack
+        run: |
+          docker compose up -d --build
+          docker compose ps
+
+      - name: Wait for gateway
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/health/ready >/dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Gateway did not become healthy in time" >&2
+          docker compose logs --tail=200
+          exit 1
+
+      - name: Run browser suite
+        env:
+          INTERNAL_SERVICE_SECRET: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        run: python -m pytest -q tests/test_browser_e2e.py
+
+      - name: Dump Compose logs on failure
+        if: failure()
+        run: docker compose logs --tail=500
+
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v
