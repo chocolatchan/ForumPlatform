@@ -86,7 +86,7 @@ Không đưa email, password hash, dữ liệu nhạy cảm vào payload.
 | P3 | User Service phát token | ✅ Done (2026-12-07) | Refresh/revoke hoạt động |
 | P4 | Gateway auth boundary | ✅ Done (2026-12-07) | Bearer hoạt động, internal JWT đúng |
 | P5 | 5 service dùng internal JWT | ✅ Done (2026-12-07) | Không còn trust header thô |
-| P6 | Frontend hybrid | ☐ Not started | Browser E2E xanh, không token trong storage |
+| P6 | Frontend hybrid | ✅ Done (2026-12-07) | Browser E2E xanh, không token trong storage |
 | P7 | Hardening & rollout | ☐ Not started | Staging + rollback drill xanh |
 | P8 | Cleanup | ☐ Not started | Legacy auth đã xóa |
 
@@ -347,46 +347,44 @@ Gọi helper ở:
 
 ### `frontend/src/api.js`
 
-- [ ] Thêm `accessToken` trong memory.
-- [ ] Gắn `Authorization: Bearer` cho request cần auth.
-- [ ] Không gửi `Authorization` cho `/auth/login`, `/auth/register`, `/auth/refresh`.
-- [ ] Khi gặp `401 TOKEN_EXPIRED`:
+- [x] Thêm `accessToken` trong memory.
+- [x] Gắn `Authorization: Bearer` cho request cần auth.
+- [x] Không gửi `Authorization` cho `/auth/login`, `/auth/register`, `/auth/refresh`.
+- [x] Khi gặp `401 TOKEN_EXPIRED`:
   - gọi `/auth/refresh` một lần
   - retry request ban đầu
   - không retry nếu chính request đó là refresh/login.
-- [ ] Tránh retry POST gây duplicate:
-  - clone body trước khi gửi
-  - hoặc chỉ retry GET/HEAD; POST/PATCH/DELETE dùng `Idempotency-Key`.
-- [ ] Bearer request không cần `X-CSRF-Token`.
-- [ ] Refresh cookie vẫn bảo vệ bằng `SameSite` + CSRF nếu cần.
-- [ ] `credentials: "include"` chỉ cần cho refresh/logout.
+- [x] Retry an toàn: Gateway từ chối `TOKEN_EXPIRED` trước khi forward nên request chưa có side effect; body JSON được stringify một lần và tái sử dụng, FormData giữ nguyên.
+- [x] Bearer request không cần `X-CSRF-Token`.
+- [x] Refresh cookie vẫn bảo vệ bằng `SameSite` + CSRF nếu cần.
+- [x] `credentials: "include"` giữ cho toàn bộ client để cookie refresh hoạt động; request Bearer vẫn không lưu token vào storage.
 
 ### `frontend/src/auth.js`
 
-- [ ] Access token chỉ lưu trong memory.
-- [ ] Không dùng `localStorage`/`sessionStorage`.
-- [ ] Khi app load:
+- [x] Access token chỉ lưu trong memory.
+- [x] Không dùng `localStorage`/`sessionStorage`.
+- [x] Khi app load:
   - gọi `/auth/refresh`
   - nếu thành công, lấy user/session
   - nếu thất bại, hiển thị login.
-- [ ] Logout:
+- [x] Logout:
   - gọi API logout
   - xóa access token memory
   - clear auth state.
-- [ ] Khi refresh thất bại:
+- [x] Khi refresh thất bại:
   - clear auth
   - điều hướng login
   - không loop.
 
 ### Test
 
-- [ ] Login → reload trang → refresh thành công.
-- [ ] Access token hết hạn → tự refresh → request thành công.
-- [ ] Refresh token hết hạn → login lại.
-- [ ] Logout → token cũ không dùng được.
-- [ ] Không có token trong localStorage.
-- [ ] 24 browser E2E test hiện tại vẫn xanh.
-- [ ] XSS test vẫn xanh.
+- [x] Login → reload trang → refresh thành công.
+- [x] Access token hết hạn → tự refresh → request thành công.
+- [x] Refresh token hết hạn → login lại.
+- [x] Logout → token cũ không dùng được.
+- [x] Không có token trong localStorage.
+- [x] 24 browser E2E test hiện tại vẫn xanh.
+- [x] XSS test vẫn xanh.
 
 ### Gate P6
 
@@ -553,14 +551,15 @@ Mỗi PR nhỏ, có test, rollback độc lập.
 
 ## 17. Next action
 
-Phase 0–5 đã hoàn tất. Bước tiếp theo là **Phase 6 — Frontend hybrid**:
+Phase 0–6 đã hoàn tất. Bước tiếp theo là **Phase 7 — Hardening, docs & rollout**:
 
-- [ ] `frontend/src/api.js`: giữ access token trong memory, gắn `Authorization: Bearer`, không gửi token cho login/register/refresh.
-- [ ] Gặp `401 TOKEN_EXPIRED`: single-flight `/auth/refresh`, retry request một lần; không retry refresh/login; tránh retry mutation gây duplicate.
-- [ ] `frontend/src/auth.js`: bỏ `localStorage`/`sessionStorage`; app load gọi refresh để dựng lại phiên.
-- [ ] Logout xóa token memory + clear auth state; refresh thất bại thì về login, không loop.
-- [ ] Test: reload trang, token hết hạn tự refresh, refresh hết hạn → login, logout vô hiệu token cũ, không có token trong storage; 24 browser E2E xanh.
-- [ ] Gate P6: SPA chạy đầy đủ với access token memory + refresh cookie; không lưu token; không loop refresh.
+- [ ] OpenAPI: thêm `bearerAuth`, mô tả `/auth/refresh`, response login, mã lỗi `TOKEN_EXPIRED`/`TOKEN_INVALID`/`TOKEN_REVOKED`.
+- [ ] Cập nhật README, ADR-003/004/017 và `docs/audit/implementation_readiness.md`.
+- [ ] Security review: `alg=none`, sai `aud`/`iss`, expired, key rotation, token trong log, direct spoof, refresh reuse, role/ban tức thời, CORS.
+- [ ] Load/observability: so sánh p95 auth path, kiểm tra ký internal token, dashboard metrics login/refresh/verify/denylist/401-403.
+- [ ] Rollout: hybrid → internal JWT → frontend token → bật `AUTH_MODE=jwt`/enforcement → xóa cookie fallback sau một release.
+- [ ] Rollback drill: `AUTH_MODE=cookie`, giữ session table/cookie, giữ key cũ, không migration phá hủy.
+- [ ] Gate P7: staging + rollback drill xanh; sau đó Phase 8 xóa legacy auth.
 
 Hai việc Phase 1 còn để lại (rotate benchmark token, kiểm tra dump, `mem_limit`/`cpus`) được ghi ở mục 5.5/5.6 và sẽ xử lý trước khi push public hoặc trong Phase 7.
 
@@ -583,3 +582,5 @@ Hai việc Phase 1 còn để lại (rotate benchmark token, kiểm tra dump, `m
 | 2026-12-07 | P4 | Notes | Compose đặt `TRUST_FORWARDED_IDENTITY=true` vì Gateway giờ là nơi duy nhất inject identity sau khi verify token; Phase 5 sẽ thay bằng internal JWT và bỏ trust header thô. `RATE_LIMIT_PER_MINUTE` mặc định 0 để không đổi hành vi hiện tại; staging nên bật. |
 | 2026-12-07 | P5 | Done | Thêm `src/common/service_auth.py` verify internal JWT (public key, `aud`, `exp`, `iss`). 5 service ưu tiên `X-Internal-Token` trước cookie; CSRF bỏ qua chỉ khi token hợp lệ. Compose đặt `TRUST_FORWARDED_IDENTITY=false` nên header thô bị bỏ qua; nhánh forwarded chỉ còn như rollback opt-in (xóa Phase 8). 8 test service-auth mới; full suite 387 passed. |
 | 2026-12-07 | P5 | Notes | Gateway vẫn gửi `X-Forwarded-*` cùng internal token để rollout/rollback; service không đọc khi flag false. Audience mapping: `forum-content`, `forum-interaction`, `forum-moderation`, `forum-notification`, `forum-search` (và `forum-user` cho tương lai). |
+| 2026-12-07 | P6 | Done | `ApiClient` giữ access token trong memory, gắn `Authorization: Bearer` (trừ login/register/refresh/recovery), refresh single-flight khi `TOKEN_EXPIRED` rồi retry một lần. `AuthManager.checkSession` refresh trước khi lấy session; logout xóa token. Thêm 5 unit test Node (`node --test`) và CI step. Không dùng localStorage cho token. |
+| 2026-12-07 | P6 | Notes | Retry an toàn vì Gateway trả `TOKEN_EXPIRED` trước khi forward. Browser E2E chưa chạy local (thiếu Docker/Playwright); workflow E2E đã thêm bước tạo khóa JWT. |

@@ -9,6 +9,37 @@ export class ApiClient {
   constructor(baseUrl = "/api/v1") {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.csrfToken = null;
+    // Access token is kept in memory only; never localStorage/sessionStorage.
+    this.accessToken = null;
+    this.refreshPromise = null;
+  }
+
+  // Auth entry points must never receive a stale access token.
+  static tokenFreePaths = [
+    "/auth/csrf",
+    "/auth/login",
+    "/auth/register",
+    "/auth/refresh",
+    "/auth/recovery",
+  ];
+
+  isTokenFreePath(endpoint) {
+    const path = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+    return ApiClient.tokenFreePaths.some(
+      (prefix) => path === prefix || path.startsWith(`${prefix}/`)
+    );
+  }
+
+  getAccessToken() {
+    return this.accessToken;
+  }
+
+  setAccessToken(token) {
+    this.accessToken = token || null;
+  }
+
+  clearAccessToken() {
+    this.accessToken = null;
   }
 
   static errorMessages = {
@@ -69,15 +100,29 @@ export class ApiClient {
 
   /**
    * Generic API request wrapper with standard credentials and error handling.
+   *
+   * Adds a Bearer access token when one is held in memory. On TOKEN_EXPIRED it
+   * performs a single-flight refresh and retries the original request once.
+   * Auth entry points (login/register/refresh/recovery) are never retried.
    */
   async request(endpoint, options = {}) {
+    return this.requestOnce(endpoint, options, false);
+  }
+
+  async requestOnce(endpoint, options, allowRetry) {
     const url = `${this.baseUrl}${endpoint.startsWith("/") ? "" : "/"}${endpoint}`;
     const headers = {
       "Accept": "application/json",
       ...(options.headers || {}),
     };
 
-    // State-modifying methods require CSRF token
+    const tokenFree = this.isTokenFreePath(endpoint);
+    if (this.accessToken && !tokenFree) {
+      headers["Authorization"] = `Bearer ${this.accessToken}`;
+    }
+
+    // State-modifying methods require CSRF token. The Gateway skips CSRF for a
+    // verified Bearer token, but user-service routes still use the cookie.
     const method = (options.method || "GET").toUpperCase();
     if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
       if (!this.csrfToken) {
@@ -88,7 +133,7 @@ export class ApiClient {
       }
       if (options.body && typeof options.body === "object" && !(options.body instanceof FormData)) {
         headers["Content-Type"] = "application/json";
-        options.body = JSON.stringify(options.body);
+        options = { ...options, body: JSON.stringify(options.body) };
       }
     }
 
@@ -96,7 +141,7 @@ export class ApiClient {
       const resp = await fetch(url, {
         ...options,
         headers,
-        credentials: "include", // Preserves forum_session cookie
+        credentials: "include", // Preserves forum_session refresh cookie
       });
 
       // Handle 204 No Content
@@ -118,6 +163,18 @@ export class ApiClient {
         const errorCode = data?.error?.code || `HTTP_${resp.status}`;
         const requestId = data?.error?.request_id || resp.headers.get("x-request-id") || null;
         const errorDetails = data?.error?.details || [];
+
+        if (
+          resp.status === 401 &&
+          errorCode === "TOKEN_EXPIRED" &&
+          !allowRetry &&
+          !tokenFree
+        ) {
+          const refreshed = await this.refreshAccessToken();
+          if (refreshed) {
+            return this.requestOnce(endpoint, options, true);
+          }
+        }
 
         return {
           ok: false,
@@ -152,6 +209,43 @@ export class ApiClient {
     }
   }
 
+  /**
+   * Rotate the refresh cookie and store the new in-memory access token.
+   * Concurrent callers share one request (single-flight).
+   */
+  async refreshAccessToken() {
+    if (this.refreshPromise) return this.refreshPromise;
+
+    this.refreshPromise = (async () => {
+      try {
+        const resp = await fetch(`${this.baseUrl}/auth/refresh`, {
+          method: "POST",
+          headers: { "Accept": "application/json" },
+          credentials: "include",
+        });
+        if (!resp.ok) {
+          this.clearAccessToken();
+          return false;
+        }
+        const data = await resp.json();
+        if (data?.access_token) {
+          this.setAccessToken(data.access_token);
+          return true;
+        }
+        this.clearAccessToken();
+        return false;
+      } catch (e) {
+        console.warn("Failed to refresh access token:", e);
+        this.clearAccessToken();
+        return false;
+      } finally {
+        this.refreshPromise = null;
+      }
+    })();
+
+    return this.refreshPromise;
+  }
+
   // --- Auth Endpoints ---
 
   async register(username, email, password) {
@@ -176,10 +270,14 @@ export class ApiClient {
   }
 
   async login(loginIdentifier, password) {
-    return this.request("/auth/login", {
+    const res = await this.request("/auth/login", {
       method: "POST",
       body: { login: loginIdentifier, password },
     });
+    if (res.ok && res.data?.access_token) {
+      this.setAccessToken(res.data.access_token);
+    }
+    return res;
   }
 
   async requestRecovery(email) {
@@ -204,9 +302,11 @@ export class ApiClient {
   }
 
   async logout() {
-    return this.request("/auth/logout", {
+    const res = await this.request("/auth/logout", {
       method: "POST",
     });
+    this.clearAccessToken();
+    return res;
   }
 
   async getSession() {

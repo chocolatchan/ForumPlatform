@@ -48,8 +48,13 @@ export class AuthManager {
 
   /**
    * Check active session against Gateway /auth/session or /profile.
+   * On a fresh page load the in-memory access token is gone, so rotate the
+   * refresh cookie first and rebuild the token before asking for session data.
    */
   async checkSession() {
+    if (!this.api.getAccessToken()) {
+      await this.api.refreshAccessToken();
+    }
     const res = await this.api.getSession();
     if (res.ok && res.data?.user) {
       this.currentUser = res.data.user;
@@ -77,6 +82,7 @@ export class AuthManager {
   clear() {
     this.currentUser = null;
     this.sessionInfo = null;
+    this.api.clearAccessToken();
     this.notify();
   }
 

@@ -51,6 +51,9 @@ jobs:
           node --check frontend/src/auth.js
           node --check frontend/src/app.js
 
+      - name: Frontend unit tests
+        run: node --test frontend/tests/*.mjs
+
   unit:
     name: Unit and in-process integration tests
     runs-on: ubuntu-latest
