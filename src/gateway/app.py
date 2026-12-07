@@ -8,17 +8,26 @@ from pathlib import Path
 import httpx
 import yaml
 from fastapi import FastAPI, Request, Response, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.common.logging import configure_logging
 from src.common.metrics import MetricsRegistry, setup_metrics_endpoint
+from src.common.rate_limit import SlidingWindowRateLimiter, get_client_ip
+from src.gateway.auth import GatewayAuthenticator, GatewayAuthError, is_public_path
 from src.gateway.config import gateway_settings
 from src.gateway.forwarder import forward_request, get_or_generate_request_id
 from src.gateway.router import GatewayRouter
 
 configure_logging(gateway_settings.service_name, gateway_settings.log_level)
 metrics_registry = MetricsRegistry(gateway_settings.service_name)
+authenticator = GatewayAuthenticator(gateway_settings, metrics_registry)
+gateway_rate_limiter: SlidingWindowRateLimiter | None = None
+if gateway_settings.rate_limit_per_minute:
+    gateway_rate_limiter = SlidingWindowRateLimiter(
+        gateway_settings.rate_limit_per_minute, window_seconds=60
+    )
 
 OPENAPI_SPEC_PATH = (
     Path(__file__).resolve().parent.parent / "docs" / "forum_public_api.openapi.yaml"
@@ -68,6 +77,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
     await http_client.aclose()
     http_client = None
+    await authenticator.close()
 
 
 app = FastAPI(
@@ -80,6 +90,16 @@ app = FastAPI(
 )
 
 setup_metrics_endpoint(app, metrics_registry)
+
+if gateway_settings.cors_allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=gateway_settings.cors_allowed_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+        allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Request-ID"],
+        expose_headers=["X-Request-ID"],
+    )
 
 
 def custom_openapi() -> dict:
@@ -142,11 +162,46 @@ async def gateway_proxy(request: Request, path: str) -> Response:
         )
 
     target_url = f"{route.target_base_url}{route.upstream_path}"
+    if gateway_rate_limiter is not None and not gateway_rate_limiter.is_allowed(
+        get_client_ip(request, gateway_settings.trusted_proxies)
+    ):
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"X-Request-ID": request_id},
+            content={
+                "error": {
+                    "code": "RATE_LIMITED",
+                    "message": "Too many requests. Please try again later.",
+                    "details": [],
+                    "request_id": request_id,
+                }
+            },
+        )
+
+    extra_headers: dict[str, str] = {}
+    if gateway_settings.auth_mode != "cookie" and not is_public_path(path):
+        try:
+            extra_headers = await authenticator.upstream_headers(request, route.service_name)
+        except GatewayAuthError as exc:
+            return JSONResponse(
+                status_code=exc.status_code,
+                headers={"X-Request-ID": request_id},
+                content={
+                    "error": {
+                        "code": exc.code,
+                        "message": exc.message,
+                        "details": [],
+                        "request_id": request_id,
+                    }
+                },
+            )
+
     return await forward_request(
         client=http_client,
         request=request,
         target_url=target_url,
         request_id=request_id,
+        extra_headers=extra_headers,
     )
 
 

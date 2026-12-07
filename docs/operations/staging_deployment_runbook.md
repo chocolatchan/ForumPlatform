@@ -19,6 +19,12 @@
    - `CSRF_SECRET`: Minimum 32 random characters.
    - `INTERNAL_SERVICE_SECRET`: Minimum 32 random characters (non-default).
    - `POSTGRES_PASSWORD`: Strong non-default password.
+   - `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY` (or `*_FILE`): EdDSA/Ed25519 keypair for
+     hybrid access/internal tokens. Staging and production refuse to start without
+     both keys. Only the User Service and Gateway receive the private key; other
+     services mount the public key alone.
+   - `REDIS_URL`: shared access-token denylist so logout/ban revocation is visible
+     to every Gateway instance.
 2. **Ports & Network Security:**
    - **Exposed externally:** Gateway on port `8000`.
    - **Internal only (blocked from public ingress via firewall/security groups):**

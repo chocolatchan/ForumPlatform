@@ -18,6 +18,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Protocol, cast
 
 import jwt
@@ -88,8 +89,13 @@ class JWTConfig:
     # Additional public keys kept during key rotation, keyed by ``kid``.
     verification_keys: Mapping[str, str] = field(default_factory=dict)
 
-    def validate(self, environment: str) -> None:
-        """Fail fast on unsafe or incomplete configuration."""
+    def validate(self, environment: str, *, require_private_key: bool = True) -> None:
+        """Fail fast on unsafe or incomplete configuration.
+
+        Verification-only services (for example Content or Search) only need the
+        public key.  ``require_private_key`` is set by the two token issuers:
+        the User Service (access tokens) and the Gateway (internal tokens).
+        """
         if self.algorithm not in ALLOWED_ALGORITHMS:
             raise JWTConfigurationError(
                 f"JWT_ALGORITHM must be one of {sorted(ALLOWED_ALGORITHMS)}; "
@@ -109,10 +115,10 @@ class JWTConfig:
             raise JWTConfigurationError("JWT_LEEWAY_SECONDS must be between 0 and 300.")
 
         if environment in ("staging", "production"):
-            for name, value in (
-                ("JWT_PRIVATE_KEY", self.private_key),
-                ("JWT_PUBLIC_KEY", self.public_key),
-            ):
+            required_keys = [("JWT_PUBLIC_KEY", self.public_key)]
+            if require_private_key:
+                required_keys.insert(0, ("JWT_PRIVATE_KEY", self.private_key))
+            for name, value in required_keys:
                 if not value.strip():
                     raise JWTConfigurationError(
                         f"{environment.capitalize()} requires {name} to be configured."
@@ -121,6 +127,11 @@ class JWTConfig:
                     raise JWTConfigurationError(
                         f"{name} must not use a development/example key in {environment}."
                     )
+        if require_private_key and not self.private_key.strip():
+            raise JWTConfigurationError(
+                "A JWT private key is required to issue tokens; configure "
+                "JWT_PRIVATE_KEY or JWT_PRIVATE_KEY_FILE."
+            )
 
     def verification_key_for(self, token_key_id: str) -> str:
         """Return the public key matching a token ``kid``."""
@@ -141,6 +152,8 @@ class _JWTSettings(Protocol):
     jwt_leeway_seconds: int
     jwt_private_key: str
     jwt_public_key: str
+    jwt_private_key_file: str
+    jwt_public_key_file: str
     jwt_key_id: str
     environment: str
 
@@ -188,10 +201,25 @@ def _ephemeral_ed25519_keys() -> tuple[str, str]:
     return _EPHEMERAL_KEYS
 
 
-def build_jwt_config(settings: _JWTSettings) -> JWTConfig:
-    """Build and validate a :class:`JWTConfig` from service settings."""
-    private_key = settings.jwt_private_key
-    public_key = settings.jwt_public_key
+def _read_key_file(path: str) -> str:
+    """Read a PEM key from disk, raising a configuration error on failure."""
+    if not path.strip():
+        return ""
+    try:
+        return Path(path).read_text(encoding="ascii")
+    except OSError as exc:
+        raise JWTConfigurationError(f"Unable to read JWT key file {path!r}: {exc}") from exc
+
+
+def build_jwt_config(settings: _JWTSettings, *, require_private_key: bool = True) -> JWTConfig:
+    """Build and validate a :class:`JWTConfig` from service settings.
+
+    The default requires a private key because the two token issuers (User
+    Service and Gateway) are the common case.  Verification-only services pass
+    ``require_private_key=False`` and need only the public key.
+    """
+    private_key = settings.jwt_private_key or _read_key_file(settings.jwt_private_key_file)
+    public_key = settings.jwt_public_key or _read_key_file(settings.jwt_public_key_file)
     if settings.environment in ("development", "test") and not private_key and not public_key:
         private_key, public_key = _ephemeral_ed25519_keys()
 
@@ -206,7 +234,7 @@ def build_jwt_config(settings: _JWTSettings) -> JWTConfig:
         internal_ttl_seconds=settings.jwt_internal_ttl_seconds,
         leeway_seconds=settings.jwt_leeway_seconds,
     )
-    config.validate(settings.environment)
+    config.validate(settings.environment, require_private_key=require_private_key)
     return config
 
 

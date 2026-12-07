@@ -68,6 +68,14 @@ class BaseServiceSettings(BaseSettings):
         default="",
         description="PEM-encoded public key used to verify tokens.",
     )
+    jwt_private_key_file: str = Field(
+        default="",
+        description="Path to a PEM private key, used instead of JWT_PRIVATE_KEY when set.",
+    )
+    jwt_public_key_file: str = Field(
+        default="",
+        description="Path to a PEM public key, used instead of JWT_PUBLIC_KEY when set.",
+    )
     jwt_key_id: str = Field(default="dev-key-1", description="Key identifier for rotation.")
 
     # Inter-service base URLs

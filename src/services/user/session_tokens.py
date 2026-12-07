@@ -20,7 +20,7 @@ token_denylist = TokenDenylist(user_settings.redis_url)
 @lru_cache(maxsize=1)
 def get_jwt_config() -> JWTConfig:
     """Return the process-wide JWT configuration (built once, lazily)."""
-    return build_jwt_config(user_settings)
+    return build_jwt_config(user_settings, require_private_key=True)
 
 
 def access_token_ttl_seconds() -> int:

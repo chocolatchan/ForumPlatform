@@ -84,7 +84,7 @@ Không đưa email, password hash, dữ liệu nhạy cảm vào payload.
 | P1 | Đóng lỗ hổng P0/P1 | ✅ Done (2026-12-04) | Direct spoof bị chặn, port nội bộ đóng |
 | P2 | JWT foundation | ✅ Done (2026-12-04) | JWT unit tests xanh |
 | P3 | User Service phát token | ✅ Done (2026-12-07) | Refresh/revoke hoạt động |
-| P4 | Gateway auth boundary | ☐ Not started | Bearer hoạt động, internal JWT đúng |
+| P4 | Gateway auth boundary | ✅ Done (2026-12-07) | Bearer hoạt động, internal JWT đúng |
 | P5 | 5 service dùng internal JWT | ☐ Not started | Không còn trust header thô |
 | P6 | Frontend hybrid | ☐ Not started | Browser E2E xanh, không token trong storage |
 | P7 | Hardening & rollout | ☐ Not started | Staging + rollback drill xanh |
@@ -295,30 +295,16 @@ Gọi helper ở:
 
 ## 8. Phase 4 — Gateway thành auth boundary
 
-- [ ] Tạo `src/gateway/auth.py`:
-  - đọc `Authorization: Bearer`
-  - verify access JWT
-  - kiểm tra denylist theo `sid`
-  - trả `401 TOKEN_EXPIRED` / `TOKEN_INVALID` / `403 TOKEN_REVOKED`
-- [ ] Nếu không có Bearer: fallback cookie trong giai đoạn chuyển đổi.
-- [ ] Với Bearer hợp lệ:
-  - bỏ `Authorization` gốc
-  - mint internal JWT
-  - forward qua `Authorization: Bearer <internal>` hoặc `X-Internal-Token`
-- [ ] Không forward access token của client vào mạng nội bộ.
-- [ ] Route public: `/auth/*`, thread/category/search public; không bắt buộc token.
-- [ ] Quyết định hành vi khi token invalid trên route public (khuyến nghị 401 để frontend refresh).
-- [ ] CORS nếu có client ngoài origin:
-  - allowlist origin
-  - cho phép `Authorization`
-  - `credentials: true` nếu dùng refresh cookie.
-- [ ] Rate limit tập trung tại Gateway.
-- [ ] Metrics:
-  - `jwt_verify_success`
-  - `jwt_verify_failure`
-  - `jwt_refresh_total`
-  - `jwt_denylist_hit`
-  - `internal_token_mint_total`
+- [x] Tạo `src/gateway/auth.py`: đọc `Authorization: Bearer`, verify access JWT, kiểm tra denylist theo `sid`, trả `401 TOKEN_EXPIRED` / `401 TOKEN_INVALID` / `401 TOKEN_REVOKED`.
+- [x] Nếu không có Bearer: fallback cookie trong giai đoạn chuyển đổi.
+- [x] Với Bearer hợp lệ: bỏ `Authorization` gốc, mint internal JWT scoped `aud`, forward qua `X-Internal-Token` kèm `X-Forwarded-*` và internal service key.
+- [x] Không forward access token của client vào mạng nội bộ (`Authorization` và `X-Internal-Token` của client bị strip).
+- [x] Route public: `/auth/csrf`, `/auth/register*`, `/auth/login`, `/auth/refresh`, `/auth/recovery*`, `/auth/session`; thread/category/search không bắt buộc token.
+- [x] Token invalid trên route không public trả `401` để frontend refresh; route auth entry point bỏ qua token cũ.
+- [x] CORS allowlist qua `CORS_ALLOWED_ORIGINS`, cho phép `Authorization`, `credentials: true` khi cấu hình.
+- [x] Rate limit tập trung tại Gateway qua `RATE_LIMIT_PER_MINUTE` (mặc định tắt; limit theo endpoint vẫn giữ).
+- [x] Metrics: `jwt_verify_success`, `jwt_verify_failure` (label reason), `jwt_refresh_total` (User Service), `jwt_denylist_hit`, `internal_token_mint_total`.
+- [x] Chia sẻ khóa giữa container: `JWT_PRIVATE_KEY_FILE`/`JWT_PUBLIC_KEY_FILE` + Docker secrets; chỉ User Service và Gateway nhận private key.
 
 ### Gate P4
 
@@ -578,17 +564,15 @@ Mỗi PR nhỏ, có test, rollback độc lập.
 
 ## 17. Next action
 
-Phase 0–3 đã hoàn tất. Bước tiếp theo là **Phase 4 — Gateway thành auth boundary**:
+Phase 0–4 đã hoàn tất. Bước tiếp theo là **Phase 5 — Chuyển 5 service sang internal JWT**:
 
-- [ ] Tạo `src/gateway/auth.py`: đọc `Authorization: Bearer`, verify access JWT, kiểm tra denylist theo `sid`.
-- [ ] Trả `401 TOKEN_EXPIRED` / `TOKEN_INVALID` / `403 TOKEN_REVOKED`.
-- [ ] Không có Bearer: fallback cookie trong giai đoạn chuyển đổi.
-- [ ] Với Bearer hợp lệ: bỏ `Authorization` gốc, mint internal JWT `aud` theo service, forward qua header nội bộ.
-- [ ] Không forward access token của client vào mạng nội bộ.
-- [ ] Route public `/auth/*`, thread/category/search không bắt buộc token.
-- [ ] CORS allowlist + `credentials` nếu cần; rate limit tập trung tại Gateway.
-- [ ] Metrics: `jwt_verify_success`, `jwt_verify_failure`, `jwt_refresh_total`, `jwt_denylist_hit`, `internal_token_mint_total`.
-- [ ] Gate P4: Bearer hợp lệ → service thành công; hết hạn → 401; revoked → 403/401; spoof header vẫn bị strip; load test p95 không giảm quá 10%.
+- [ ] Tạo helper dùng chung `src/common/service_auth.py`: verify internal JWT bằng public key, kiểm tra `aud` đúng service, `exp`/`iss`, trả user context.
+- [ ] Cập nhật `get_current_user` của content/interaction/moderation/notification/search để ưu tiên internal JWT và chỉ còn cookie fallback tạm thời.
+- [ ] Bỏ nhánh tin `X-Forwarded-*`; Gateway vẫn gửi trong giai đoạn chuyển đổi nhưng service không đọc nữa.
+- [ ] `verify_csrf_header` bỏ qua khi request dùng internal JWT, giữ cho cookie fallback.
+- [ ] `/internal/events` vẫn dùng `X-Internal-Service-Key`, không đi qua Gateway.
+- [ ] Test: internal JWT đúng audience, sai audience, expired, direct call không token → 401.
+- [ ] Gate P5: 5 service chỉ chấp nhận internal JWT hoặc cookie hợp lệ; header giả bị chặn.
 
 Hai việc Phase 1 còn để lại (rotate benchmark token, kiểm tra dump, `mem_limit`/`cpus`) được ghi ở mục 5.5/5.6 và sẽ xử lý trước khi push public hoặc trong Phase 7.
 
@@ -607,3 +591,5 @@ Hai việc Phase 1 còn để lại (rotate benchmark token, kiểm tra dump, `m
 | 2026-12-04 | P2 | Notes | Chưa dùng JWT ở runtime; Phase 3 mới phát access token. `JWT_PRIVATE_KEY`/`JWT_PUBLIC_KEY` để trống ở dev, production fail-fast khi build config. |
 | 2026-12-07 | P3 | Done | Login trả `access_token`/`token_type`/`expires_in` (hybrid/jwt) và vẫn set cookie. Thêm `POST /auth/refresh` với rotation, grace 30s, reuse detection revoke session. Thêm `previous_token_hash`/`previous_token_valid_until` + migration `users_0004`. Denylist `src/common/token_denylist.py` (Redis + in-process), gọi ở logout/reset/change-password/role change/ban. OpenAPI + README cập nhật `/auth/refresh` (64 operations). 10 test Phase 3 + full suite 368 passed; Ruff/Pyright sạch. |
 | 2026-12-07 | P3 | Notes | `AUTH_MODE` mặc định `hybrid`; đặt `cookie` để tắt token/refresh. Dev/test tự sinh Ed25519 ephemeral khi thiếu key; production fail-fast. Redis denylist fallback in-process nếu không có `REDIS_URL` — production cần Redis để chia sẻ giữa instance. |
+| 2026-12-07 | P4 | Done | Thêm `src/gateway/auth.py`: verify Bearer (EdDSA/RS256), kiểm tra denylist `sid`, trả `TOKEN_EXPIRED`/`TOKEN_INVALID`/`TOKEN_REVOKED`. Gateway strip `Authorization` của client, mint internal JWT scoped `aud` (`forum-<service>`) và forward `X-Internal-Token` + `X-Forwarded-*` + internal key. Không Bearer thì giữ cookie fallback. CORS allowlist, rate limit tùy chọn, metrics verify/mint/denylist. Khóa JWT chia sẻ qua Docker secrets (`JWT_PRIVATE_KEY_FILE`/`JWT_PUBLIC_KEY_FILE`); chỉ User Service + Gateway nhận private key. 11 test gateway auth mới. |
+| 2026-12-07 | P4 | Notes | Compose đặt `TRUST_FORWARDED_IDENTITY=true` vì Gateway giờ là nơi duy nhất inject identity sau khi verify token; Phase 5 sẽ thay bằng internal JWT và bỏ trust header thô. `RATE_LIMIT_PER_MINUTE` mặc định 0 để không đổi hành vi hiện tại; staging nên bật. |

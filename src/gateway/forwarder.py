@@ -36,6 +36,7 @@ def get_or_generate_request_id(request: Request) -> str:
 
 # Untrusted client identity headers to strip to prevent spoofing
 UNTRUSTED_CLIENT_HEADERS = {
+    "authorization",
     "x-authenticated-user-id",
     "x-authenticated-role",
     "x-user-id",
@@ -47,6 +48,7 @@ UNTRUSTED_CLIENT_HEADERS = {
     "x-real-ip",
     "forwarded",
     "x-internal-service-key",
+    "x-internal-token",
 }
 
 
@@ -133,6 +135,8 @@ async def forward_request(
     request: Request,
     target_url: str,
     request_id: str,
+    *,
+    extra_headers: dict[str, str] | None = None,
 ) -> Response:
     """Stream an incoming HTTP request to upstream service and return response.
 
@@ -142,6 +146,10 @@ async def forward_request(
     client-supplied Content-Length header is removed.
     """
     outgoing_headers = filter_headers(dict(request.headers))
+    # Identity asserted by the Gateway after verifying a Bearer token.  These
+    # are added after filtering so a client cannot supply them itself.
+    if extra_headers:
+        outgoing_headers.update({k: v for k, v in extra_headers.items() if v})
     # Framing belongs to HTTPX once the body becomes a stream. Keeping a
     # client-supplied length would either be wrong or force buffering.
     outgoing_headers = {k: v for k, v in outgoing_headers.items() if k.lower() != "content-length"}

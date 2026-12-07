@@ -787,6 +787,11 @@ async def refresh_session(
 
     if reuse_detected and revoked_session_id is not None:
         await deny_session_ids([revoked_session_id])
+        metrics_registry.inc_counter(
+            "jwt_refresh_total",
+            labels={"result": "reused"},
+            desc="Refresh-token rotation attempts by result",
+        )
         return error_response(
             status_code=status.HTTP_401_UNAUTHORIZED,
             code="REFRESH_TOKEN_REUSED",
@@ -795,6 +800,11 @@ async def refresh_session(
         )
 
     if failure is not None:
+        metrics_registry.inc_counter(
+            "jwt_refresh_total",
+            labels={"result": "failure"},
+            desc="Refresh-token rotation attempts by result",
+        )
         status_code, code, message = failure
         return error_response(
             status_code=status_code,
@@ -823,6 +833,11 @@ async def refresh_session(
     )
 
     access_token, expires_in = issue_access_token(account, session_id, now=now)
+    metrics_registry.inc_counter(
+        "jwt_refresh_total",
+        labels={"result": "success"},
+        desc="Refresh-token rotation attempts by result",
+    )
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         headers=dict(response.headers),

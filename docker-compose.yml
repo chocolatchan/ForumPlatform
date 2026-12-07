@@ -12,6 +12,24 @@ x-email-environment: &email-environment
   SMTP_STARTTLS: ${DEV_SMTP_STARTTLS:-false}
   EMAIL_FROM: ${EMAIL_FROM:-noreply@forumplatform.local}
 
+# Shared JWT verification settings.  Generate the keypair once with
+# `python scripts/generate_jwt_keys.py`; it writes .secrets/jwt/private.pem and
+# .secrets/jwt/public.pem, which Compose mounts read-only into the containers.
+x-jwt-environment: &jwt-environment
+  JWT_ALGORITHM: ${JWT_ALGORITHM:-EdDSA}
+  JWT_ISSUER: ${JWT_ISSUER:-forumplatform}
+  JWT_AUDIENCE: ${JWT_AUDIENCE:-forum-api}
+  JWT_ACCESS_TTL_SECONDS: ${JWT_ACCESS_TTL_SECONDS:-600}
+  JWT_INTERNAL_TTL_SECONDS: ${JWT_INTERNAL_TTL_SECONDS:-60}
+  JWT_LEEWAY_SECONDS: ${JWT_LEEWAY_SECONDS:-30}
+  JWT_KEY_ID: ${JWT_KEY_ID:-dev-key-1}
+  JWT_PUBLIC_KEY_FILE: /run/secrets/jwt_public_key
+  AUTH_MODE: ${AUTH_MODE:-hybrid}
+
+# Only the User Service (access tokens) and Gateway (internal tokens) sign.
+x-jwt-signing-environment: &jwt-signing-environment
+  JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private_key
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -91,7 +109,7 @@ services:
       DATABASE_SEARCH_URL: postgresql+asyncpg://${POSTGRES_USER:-forum_admin}:${POSTGRES_PASSWORD:-forum_dev_password}@postgres:5432/forum_search
       REDIS_URL: redis://redis:6379/0
       PORT: 8001
-      <<: *email-environment
+      <<: [*email-environment, *jwt-environment, *jwt-signing-environment]
       USER_SERVICE_URL: http://user-service:8001
       CONTENT_SERVICE_URL: http://content-service:8002
       INTERACTION_SERVICE_URL: http://interaction-service:8003
@@ -101,11 +119,14 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
-      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-true}
       ENABLE_TEST_ENDPOINTS: ${ENABLE_TEST_ENDPOINTS:-true}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1,172.28.0.10}
     ports:
       - "127.0.0.1:8001:8001"
+    secrets:
+      - jwt_private_key
+      - jwt_public_key
     depends_on:
       postgres:
         condition: service_healthy
@@ -130,6 +151,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-forum_admin}:${POSTGRES_PASSWORD:-forum_dev_password}@postgres:5432/forum_content
       REDIS_URL: redis://redis:6379/0
       PORT: 8002
+      <<: *jwt-environment
       USER_SERVICE_URL: http://user-service:8001
       CONTENT_SERVICE_URL: http://content-service:8002
       INTERACTION_SERVICE_URL: http://interaction-service:8003
@@ -139,9 +161,11 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
-      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-true}
     expose:
       - "8002"
+    secrets:
+      - jwt_public_key
     volumes:
       - content_uploads:/app/uploads
     depends_on:
@@ -166,6 +190,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-forum_admin}:${POSTGRES_PASSWORD:-forum_dev_password}@postgres:5432/forum_interactions
       REDIS_URL: redis://redis:6379/0
       PORT: 8003
+      <<: *jwt-environment
       USER_SERVICE_URL: http://user-service:8001
       CONTENT_SERVICE_URL: http://content-service:8002
       INTERACTION_SERVICE_URL: http://interaction-service:8003
@@ -175,9 +200,11 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
-      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-true}
     expose:
       - "8003"
+    secrets:
+      - jwt_public_key
     depends_on:
       postgres:
         condition: service_healthy
@@ -200,6 +227,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-forum_admin}:${POSTGRES_PASSWORD:-forum_dev_password}@postgres:5432/forum_moderation
       REDIS_URL: redis://redis:6379/0
       PORT: 8004
+      <<: *jwt-environment
       USER_SERVICE_URL: http://user-service:8001
       CONTENT_SERVICE_URL: http://content-service:8002
       INTERACTION_SERVICE_URL: http://interaction-service:8003
@@ -209,9 +237,11 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
-      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-true}
     expose:
       - "8004"
+    secrets:
+      - jwt_public_key
     depends_on:
       postgres:
         condition: service_healthy
@@ -248,11 +278,13 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
-      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
-      <<: *email-environment
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-true}
+      <<: [*email-environment, *jwt-environment]
       EMAIL_WORKER_LEASE_TIMEOUT_SECONDS: ${EMAIL_WORKER_LEASE_TIMEOUT_SECONDS:-300}
     expose:
       - "8005"
+    secrets:
+      - jwt_public_key
     depends_on:
       postgres:
         condition: service_healthy
@@ -277,6 +309,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-forum_admin}:${POSTGRES_PASSWORD:-forum_dev_password}@postgres:5432/forum_search
       REDIS_URL: redis://redis:6379/0
       PORT: 8006
+      <<: *jwt-environment
       USER_SERVICE_URL: http://user-service:8001
       CONTENT_SERVICE_URL: http://content-service:8002
       INTERACTION_SERVICE_URL: http://interaction-service:8003
@@ -286,9 +319,11 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
-      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
+      TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-true}
     expose:
       - "8006"
+    secrets:
+      - jwt_public_key
     depends_on:
       postgres:
         condition: service_healthy
@@ -315,9 +350,19 @@ services:
       MODERATION_SERVICE_URL: http://moderation-service:8004
       NOTIFICATION_SERVICE_URL: http://notification-service:8005
       SEARCH_SERVICE_URL: http://search-service:8006
+      REDIS_URL: redis://redis:6379/0
+      INTERNAL_SERVICE_SECRET: "${INTERNAL_SERVICE_SECRET:?INTERNAL_SERVICE_SECRET must be set}"
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-[]}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-0}
+      <<: [*jwt-environment, *jwt-signing-environment]
     ports:
       - "8000:8000"
+    secrets:
+      - jwt_private_key
+      - jwt_public_key
     depends_on:
+      redis:
+        condition: service_healthy
       user-service:
         condition: service_healthy
       content-service:
@@ -345,6 +390,12 @@ networks:
     ipam:
       config:
         - subnet: 172.28.0.0/16
+
+secrets:
+  jwt_private_key:
+    file: ./.secrets/jwt/private.pem
+  jwt_public_key:
+    file: ./.secrets/jwt/public.pem
 
 volumes:
   postgres_data:

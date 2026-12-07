@@ -44,6 +44,8 @@ cp .env.example .env
 ### 3. Start Local Infrastructure
 Launch PostgreSQL and Redis containers with automatic 6-database provisioning:
 ```bash
+# Generate the local JWT keypair once; Compose mounts it read-only.
+python scripts/generate_jwt_keys.py
 docker compose up -d
 ```
 Verify containers are healthy:
@@ -73,6 +75,7 @@ python scripts/migrate.py upgrade all
 Launch the entire stack (Gateway, 6 Microservices, PostgreSQL, and Redis) containerized on the bridge network:
 ```bash
 # Build and start all services in the background
+python scripts/generate_jwt_keys.py   # safe to re-run; overwrites the local dev pair
 docker compose up -d --build
 
 # Inspect running containers and health checks

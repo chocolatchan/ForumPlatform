@@ -36,6 +36,9 @@ jobs:
       - name: Install Chromium
         run: python -m playwright install --with-deps chromium
 
+      - name: Generate local JWT keypair
+        run: python scripts/generate_jwt_keys.py
+
       - name: Start stack
         run: |
           docker compose up -d --build
