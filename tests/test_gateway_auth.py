@@ -304,3 +304,87 @@ async def test_public_auth_route_ignores_expired_bearer(gateway_client: AsyncCli
     assert response.status_code == 200
     kwargs = forwarded.await_args.kwargs
     assert kwargs["extra_headers"] == {}
+
+
+def test_cors_options_are_allowlist_only_and_allow_credentials():
+    options = gateway_app_module.cors_middleware_options(
+        make_settings(cors_allowed_origins=["https://forum.example"])
+    )
+
+    assert options is not None
+    assert options["allow_origins"] == ["https://forum.example"]
+    assert options["allow_credentials"] is True
+    assert "Authorization" in options["allow_headers"]
+    assert gateway_app_module.cors_middleware_options(make_settings()) is None
+
+
+@pytest.mark.asyncio
+async def test_cors_preflight_only_echoes_allowlisted_origin():
+    from fastapi import FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+
+    options = gateway_app_module.cors_middleware_options(
+        make_settings(cors_allowed_origins=["https://forum.example"])
+    )
+    probe = FastAPI()
+    probe.add_middleware(CORSMiddleware, **options)  # type: ignore[arg-type]
+
+    @probe.get("/ping")
+    async def ping() -> dict[str, bool]:
+        return {"ok": True}
+
+    transport = ASGITransport(app=probe)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        allowed = await client.options(
+            "/ping",
+            headers={
+                "Origin": "https://forum.example",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "Authorization",
+            },
+        )
+        denied = await client.options(
+            "/ping",
+            headers={
+                "Origin": "https://evil.example",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+
+    assert allowed.status_code == 200
+    assert allowed.headers["access-control-allow-origin"] == "https://forum.example"
+    assert allowed.headers["access-control-allow-credentials"] == "true"
+    assert "authorization" in allowed.headers["access-control-allow-headers"].lower()
+    assert "access-control-allow-origin" not in denied.headers
+
+
+@pytest.mark.asyncio
+async def test_gateway_rate_limit_returns_canonical_429(gateway_client: AsyncClient):
+    from src.common.rate_limit import SlidingWindowRateLimiter
+
+    limiter = SlidingWindowRateLimiter(1, window_seconds=60)
+    forwarded = AsyncMock(return_value=JSONResponse({"ok": True}))
+
+    with (
+        patch.object(gateway_app_module, "gateway_rate_limiter", limiter),
+        patch.object(gateway_app_module, "forward_request", forwarded),
+    ):
+        first = await gateway_client.get("/api/v1/threads")
+        second = await gateway_client.get("/api/v1/threads")
+
+    assert first.status_code == 200
+    assert second.status_code == 429
+    assert second.json()["error"]["code"] == "RATE_LIMITED"
+    assert forwarded.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_cookie_auth_mode_skips_bearer_verification_for_rollback():
+    authenticator = make_authenticator(make_settings(auth_mode="cookie"))
+
+    headers = await authenticator.upstream_headers(
+        make_request({"Authorization": "Bearer not-a-token"}), "content"
+    )
+    await authenticator.close()
+
+    assert headers == {}

@@ -87,7 +87,7 @@ Không đưa email, password hash, dữ liệu nhạy cảm vào payload.
 | P4 | Gateway auth boundary | ✅ Done (2026-12-07) | Bearer hoạt động, internal JWT đúng |
 | P5 | 5 service dùng internal JWT | ✅ Done (2026-12-07) | Không còn trust header thô |
 | P6 | Frontend hybrid | ✅ Done (2026-12-07) | Browser E2E xanh, không token trong storage |
-| P7 | Hardening & rollout | ☐ Not started | Staging + rollback drill xanh |
+| P7 | Hardening & rollout | 🚧 In progress (docs/security done) | Staging + rollback drill xanh |
 | P8 | Cleanup | ☐ Not started | Legacy auth đã xóa |
 
 Ước lượng thô: **20–29 dev-days** tuần tự; có thể còn ~3 tuần nếu song song CI/docs/test.
@@ -399,38 +399,29 @@ Gọi helper ở:
 
 ### Docs & contract
 
-- [ ] Cập nhật OpenAPI:
-  - `bearerAuth`
-  - `/auth/refresh`
-  - response schema login
-  - mã lỗi `TOKEN_EXPIRED`, `TOKEN_INVALID`, `TOKEN_REVOKED`
-- [ ] Cập nhật README.
-- [ ] Cập nhật ADR-003/004, thêm ADR-017.
-- [ ] Cập nhật `docs/audit/implementation_readiness.md` theo test thực tế.
-- [ ] Sửa README 57 operations → 63 operations, hoặc dùng số liệu động.
+- [x] Cập nhật OpenAPI: `bearerAuth`, `/auth/refresh`, response schema login, mã lỗi `TOKEN_EXPIRED`, `TOKEN_INVALID`, `TOKEN_REVOKED`, `INVALID_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSED`.
+- [x] Cập nhật README: luồng login/refresh, Bearer usage, internal JWT, lỗi token.
+- [x] Cập nhật ADR-003/004 (amended by ADR-017) và trạng thái ADR-017 (implemented Phases 2–6, rollout pending).
+- [x] Cập nhật `docs/audit/implementation_readiness.md` theo test thực tế (391 backend + 5 Node).
+- [x] README dùng số operation khớp contract (64 operationId), không còn số 57.
 
 ### Security review
 
-- [ ] `alg=none` bị từ chối.
-- [ ] Sai `aud`/`iss` bị từ chối.
-- [ ] Token hết hạn bị từ chối.
-- [ ] Key rotation hoạt động.
-- [ ] Token không xuất hiện trong log.
-- [ ] Direct service spoof bị chặn.
-- [ ] Refresh token reuse bị phát hiện.
-- [ ] Role change/ban có hiệu lực tức thời.
-- [ ] CORS không mở quá rộng.
+- [x] `alg=none` bị từ chối (`test_jwt_auth.py`).
+- [x] Sai `aud`/`iss` bị từ chối (`test_jwt_auth.py`, `test_service_auth.py`).
+- [x] Token hết hạn bị từ chối (`test_jwt_auth.py`, Gateway + service auth tests).
+- [x] Key rotation hoạt động (`test_key_rotation_accepts_previous_public_key`).
+- [x] Token không xuất hiện trong log: Gateway/service chỉ log reason/config error, không log header/token.
+- [x] Direct service spoof bị chặn (`test_service_auth.py`, `test_forwarded_identity.py`).
+- [x] Refresh token reuse bị phát hiện (`test_refresh_reuse_after_grace_revokes_session`).
+- [x] Role change/ban có hiệu lực tức thời (`test_role_change_revokes_and_denylists_member_session`, `test_ban_revokes_and_denylists_member_session`).
+- [x] CORS không mở quá rộng: allowlist-only + credentials, có preflight test (`test_cors_preflight_only_echoes_allowlisted_origin`).
 
 ### Load & observability
 
-- [ ] So sánh p95 auth path trước/sau JWT.
-- [ ] Kiểm tra ký internal token không thành bottleneck.
-- [ ] Dashboard/metrics cho:
-  - login success/failure
-  - refresh success/failure
-  - token verify failure
-  - denylist hit
-  - 401/403 rate.
+- [ ] So sánh p95 auth path trước/sau JWT (cần môi trường Docker/staging; chưa chạy trên máy local).
+- [ ] Kiểm tra ký internal token không thành bottleneck (chờ load test staging).
+- [x] Metrics đã phát: `jwt_verify_success`, `jwt_verify_failure{reason}`, `jwt_denylist_hit`, `internal_token_mint_total`, `jwt_refresh_total{result}`; metric HTTP 401/403 sẵn có qua registry chung.
 
 ### Rollout
 
@@ -453,11 +444,11 @@ ENABLE_TEST_ENDPOINTS=false
 
 ### Rollback
 
-- [ ] Đổi `AUTH_MODE=cookie`.
-- [ ] Giữ nguyên session table và cookie cũ.
-- [ ] Không có migration phá hủy dữ liệu.
-- [ ] Giữ key cũ trong một chu kỳ.
-- [ ] Diễn tập rollback trước khi production.
+- [ ] Đổi `AUTH_MODE=cookie` (thao tác staging/production).
+- [x] Session table và cookie cũ vẫn tồn tại; migration Phase 3 chỉ thêm cột refresh.
+- [x] Không có migration phá hủy dữ liệu.
+- [x] Key rotation giữ public key cũ trong chu kỳ chuyển tiếp (`previous_public_key`).
+- [ ] Diễn tập rollback trước khi production (cần Docker/staging; chưa chạy local).
 
 ### Gate P7
 
@@ -551,11 +542,11 @@ Mỗi PR nhỏ, có test, rollback độc lập.
 
 ## 17. Next action
 
-Phase 0–6 đã hoàn tất. Bước tiếp theo là **Phase 7 — Hardening, docs & rollout**:
+Phase 0–6 đã hoàn tất. **Phase 7** đã xong phần docs/contract và security review; còn load test, staging rollout và rollback drill:
 
-- [ ] OpenAPI: thêm `bearerAuth`, mô tả `/auth/refresh`, response login, mã lỗi `TOKEN_EXPIRED`/`TOKEN_INVALID`/`TOKEN_REVOKED`.
-- [ ] Cập nhật README, ADR-003/004/017 và `docs/audit/implementation_readiness.md`.
-- [ ] Security review: `alg=none`, sai `aud`/`iss`, expired, key rotation, token trong log, direct spoof, refresh reuse, role/ban tức thời, CORS.
+- [x] OpenAPI: thêm `bearerAuth`, mô tả `/auth/refresh`, response login, mã lỗi `TOKEN_EXPIRED`/`TOKEN_INVALID`/`TOKEN_REVOKED`.
+- [x] Cập nhật README, ADR-003/004/017 và `docs/audit/implementation_readiness.md`.
+- [x] Security review: `alg=none`, sai `aud`/`iss`, expired, key rotation, token trong log, direct spoof, refresh reuse, role/ban tức thời, CORS.
 - [ ] Load/observability: so sánh p95 auth path, kiểm tra ký internal token, dashboard metrics login/refresh/verify/denylist/401-403.
 - [ ] Rollout: hybrid → internal JWT → frontend token → bật `AUTH_MODE=jwt`/enforcement → xóa cookie fallback sau một release.
 - [ ] Rollback drill: `AUTH_MODE=cookie`, giữ session table/cookie, giữ key cũ, không migration phá hủy.
@@ -584,3 +575,6 @@ Hai việc Phase 1 còn để lại (rotate benchmark token, kiểm tra dump, `m
 | 2026-12-07 | P5 | Notes | Gateway vẫn gửi `X-Forwarded-*` cùng internal token để rollout/rollback; service không đọc khi flag false. Audience mapping: `forum-content`, `forum-interaction`, `forum-moderation`, `forum-notification`, `forum-search` (và `forum-user` cho tương lai). |
 | 2026-12-07 | P6 | Done | `ApiClient` giữ access token trong memory, gắn `Authorization: Bearer` (trừ login/register/refresh/recovery), refresh single-flight khi `TOKEN_EXPIRED` rồi retry một lần. `AuthManager.checkSession` refresh trước khi lấy session; logout xóa token. Thêm 5 unit test Node (`node --test`) và CI step. Không dùng localStorage cho token. |
 | 2026-12-07 | P6 | Notes | Retry an toàn vì Gateway trả `TOKEN_EXPIRED` trước khi forward. Browser E2E chưa chạy local (thiếu Docker/Playwright); workflow E2E đã thêm bước tạo khóa JWT. |
+| 2026-12-07 | P7 | In progress | OpenAPI thêm `bearerAuth` cho 45 operation, mô tả `/auth/refresh` + mã lỗi token. README, ADR-003/004/017 và `implementation_readiness.md` cập nhật. Security review xác nhận bằng test: alg=none/aud/iss/expired/key rotation/direct spoof/refresh reuse/role+ban/CORS. Thêm 4 test Gateway (CORS options, preflight allowlist, rate-limit 429, cookie rollback mode); full suite 391 passed, Node 5 passed. |
+| 2026-12-07 | P7 | Notes | Chưa chạy p95 auth-path comparison, staging soak và rollback drill vì máy local không có Docker/PG/Playwright. Đây là gate còn lại trước khi bật `AUTH_MODE=jwt` và chuyển Phase 8. |
+

@@ -174,21 +174,36 @@ curl -i -X POST http://localhost:8000/api/v1/auth/register/verify \
 # -> 201 Created: {"user":{"id":"...","username":"dev_user","role":"member",...}}
 ```
 
-### 4. Login & Session Cookie (ADR-003)
-Authenticate with username or email:
+### 4. Login, Access Token & Refresh Cookie (ADR-003, ADR-017)
+Authenticate with username or email. The response contains a short-lived access
+JWT **and** sets the opaque `forum_session` refresh cookie:
 ```bash
 curl -i -X POST http://localhost:8000/api/v1/auth/login \
   -c cookies.txt \
   -H "Content-Type: application/json" \
   -d '{"login":"dev_user","password":"Password123!"}'
 # -> 200 OK + Set-Cookie: forum_session=...; HttpOnly; SameSite=Lax; Path=/
+#    {"access_token":"...","token_type":"Bearer","expires_in":600,"user":{...},"session":{...}}
 ```
+Send the access token as `Authorization: Bearer <token>` on protected calls.
+The browser SPA keeps it in memory only; it must never be written to
+`localStorage`/`sessionStorage`. The cookie remains a hybrid-transition fallback.
 
-### 5. Inspect Authenticated Session
+### 5. Refresh & Inspect Authenticated Session
+Rotate the refresh cookie to obtain a fresh access token (rotation has a 30s
+grace window for concurrent tabs; reusing an older token revokes the session):
 ```bash
-curl -i http://localhost:8000/api/v1/auth/session -b cookies.txt
+curl -i -X POST http://localhost:8000/api/v1/auth/refresh \
+  -b cookies.txt -c cookies.txt
+# -> 200 OK: {"access_token":"...","token_type":"Bearer","expires_in":600,...}
+
+curl -i http://localhost:8000/api/v1/auth/session \
+  -b cookies.txt \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
 # -> 200 OK: {"user":{"username":"dev_user",...},"session":{"idle_expires_at":"...","absolute_expires_at":"..."}}
 ```
+Gateway authentication errors are `401 TOKEN_EXPIRED` (refresh once and retry),
+`401 TOKEN_INVALID`, and `401 TOKEN_REVOKED` (sign in again).
 
 ### 6. CSRF Token & Protected Profile Mutation (ADR-004)
 Fetch synchronizer CSRF token and update own profile:
@@ -237,7 +252,7 @@ The Content Service provides database-backed discussion management accessible th
   - Create top-level comments and 1-level replies (`POST /api/v1/threads/{id}/comments`). Replies to replies are rejected (`400 COMMENT_DEPTH_EXCEEDED`).
   - Comments on locked threads are rejected (`409 THREAD_LOCKED`).
   - Soft-deletion (`DELETE /api/v1/comments/{id}`) marks comment deleted while preserving tree hierarchy; comment body displays `[deleted]`.
-- **Identity & Gateway Security:** Gateway automatically strips client-supplied identity/role headers (`X-Authenticated-User-ID`, `X-Authenticated-Role`, `X-Forwarded-*`). Content Service authenticates requests against User Service via internal REST session lookup without cross-database foreign keys (DEC-002).
+- **Identity & Gateway Security:** Gateway verifies the access JWT (or falls back to the session cookie), strips client-supplied `Authorization` and identity/role headers, and forwards a 60-second internal JWT scoped to the target service. Downstream services verify that token with the public key; the legacy raw `X-Forwarded-*` path is disabled by default. Content Service still supports the cookie fallback via internal session lookup without cross-database foreign keys (DEC-002).
 
 ### 10. Moderation Service Core Workflows (Task 010)
 The Moderation Service implements abuse reporting, triage lifecycle, and audit enforcement accessible via the API Gateway:

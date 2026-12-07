@@ -204,6 +204,7 @@ paths:
       summary: Revoke current session
       operationId: logout
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -221,6 +222,7 @@ paths:
       summary: Get current session and user
       operationId: getSession
       security:
+        - bearerAuth: []
         - sessionCookie: []
       responses:
         '200':
@@ -347,6 +349,7 @@ paths:
       summary: Get own user profile
       operationId: getOwnProfile
       security:
+        - bearerAuth: []
         - sessionCookie: []
       responses:
         '200':
@@ -362,6 +365,7 @@ paths:
       summary: Update editable profile fields
       operationId: updateProfile
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -389,6 +393,7 @@ paths:
       summary: Set or update profile avatar
       operationId: setAvatar
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -424,6 +429,7 @@ paths:
       summary: Remove profile avatar
       operationId: deleteAvatar
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -439,6 +445,7 @@ paths:
       summary: Request email change
       operationId: requestEmailChange
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -473,6 +480,7 @@ paths:
       summary: Resend email change verification OTP
       operationId: resendEmailChangeOtp
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -501,6 +509,7 @@ paths:
       summary: Verify email change OTP
       operationId: verifyEmailChange
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -533,6 +542,7 @@ paths:
       summary: Change password
       operationId: changePassword
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -563,6 +573,7 @@ paths:
       summary: List and search users (Admin)
       operationId: adminListUsers
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - name: search
@@ -610,6 +621,7 @@ paths:
       summary: Change user role (Admin)
       operationId: adminChangeUserRole
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -686,6 +698,7 @@ paths:
       summary: Create category (Admin)
       operationId: adminCreateCategory
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -733,6 +746,7 @@ paths:
       summary: Update category (Admin)
       operationId: adminUpdateCategory
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -805,6 +819,7 @@ paths:
       summary: Create thread
       operationId: createThread
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -854,6 +869,7 @@ paths:
       summary: Edit own thread
       operationId: editThread
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -896,6 +912,7 @@ paths:
       summary: Delete own thread when policy permits
       operationId: deleteThread
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -919,6 +936,7 @@ paths:
       summary: Lock or unlock thread (Moderator)
       operationId: setThreadLock
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -952,6 +970,7 @@ paths:
       summary: Pin or unpin thread (Moderator)
       operationId: setThreadPin
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -985,6 +1004,7 @@ paths:
       summary: Set best answer for Q&A thread
       operationId: setBestAnswer
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1047,6 +1067,7 @@ paths:
       summary: Create comment or reply
       operationId: createComment
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1088,6 +1109,7 @@ paths:
       summary: Edit own comment
       operationId: editComment
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1118,6 +1140,7 @@ paths:
       summary: Delete comment
       operationId: deleteComment
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1138,6 +1161,7 @@ paths:
       summary: Upload image attachment
       operationId: uploadImage
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1185,6 +1209,7 @@ paths:
       summary: Get current user's thread vote and aggregate score
       operationId: getThreadVote
       security:
+        - bearerAuth: []
         - sessionCookie: []
       responses:
         '200':
@@ -1200,6 +1225,7 @@ paths:
       summary: Vote on thread
       operationId: voteThread
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1236,6 +1262,7 @@ paths:
       summary: Get current user's comment vote and aggregate score
       operationId: getCommentVote
       security:
+        - bearerAuth: []
         - sessionCookie: []
       responses:
         '200':
@@ -1251,6 +1278,7 @@ paths:
       summary: Vote on comment
       operationId: voteComment
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1280,6 +1308,7 @@ paths:
       summary: Bookmark thread
       operationId: bookmarkThread
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1301,6 +1330,7 @@ paths:
       summary: Remove bookmark
       operationId: unbookmarkThread
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1316,6 +1346,7 @@ paths:
       summary: List own bookmarked threads
       operationId: listOwnBookmarks
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/Limit'
@@ -1379,6 +1410,7 @@ paths:
       summary: Report thread, comment, or account (DEC-004)
       operationId: createReport
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1409,6 +1441,7 @@ paths:
       summary: List own submitted reports
       operationId: listOwnReports
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/Limit'
@@ -1438,6 +1471,7 @@ paths:
       summary: Moderation queue (Moderator)
       operationId: listModerationReports
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - name: status
@@ -1486,6 +1520,7 @@ paths:
       summary: Get report detail (Moderator)
       operationId: getModerationReport
       security:
+        - bearerAuth: []
         - sessionCookie: []
       responses:
         '200':
@@ -1505,6 +1540,7 @@ paths:
       summary: Claim pending report for review (Moderator)
       operationId: claimModerationReport
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1537,6 +1573,7 @@ paths:
       summary: Apply moderation action to resolve report (Moderator)
       operationId: applyReportModerationAction
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1566,6 +1603,7 @@ paths:
       summary: Audit log of moderation actions (Moderator/Admin)
       operationId: listModerationActions
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - name: target_type
@@ -1610,6 +1648,7 @@ paths:
       summary: Proactive moderation action without report (Moderator)
       operationId: applyProactiveModerationAction
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1640,6 +1679,7 @@ paths:
       summary: List current user's notifications
       operationId: listNotifications
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/Limit'
@@ -1660,6 +1700,7 @@ paths:
       summary: Get unread notification count
       operationId: getUnreadCount
       security:
+        - bearerAuth: []
         - sessionCookie: []
       responses:
         '200':
@@ -1688,6 +1729,7 @@ paths:
       summary: Mark notification as read
       operationId: markNotificationRead
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1709,6 +1751,7 @@ paths:
       summary: Mark all notifications as read
       operationId: markAllNotificationsRead
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1724,6 +1767,7 @@ paths:
       summary: Get notification preferences
       operationId: getNotificationPreferences
       security:
+        - bearerAuth: []
         - sessionCookie: []
       responses:
         '200':
@@ -1739,6 +1783,7 @@ paths:
       summary: Update notification preferences
       operationId: updateNotificationPreferences
       security:
+        - bearerAuth: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
@@ -1834,10 +1879,21 @@ paths:
 # =============================================================================
 components:
   securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >
+        Short-lived access JWT minted by POST /auth/login or POST /auth/refresh.
+        Preferred over the cookie for API clients; the SPA keeps it in memory
+        only and never in localStorage/sessionStorage.
     sessionCookie:
       type: apiKey
       in: cookie
       name: forum_session
+      description: >
+        Opaque refresh/session cookie (hybrid transition fallback). Kept HttpOnly;
+        state-changing requests must also send X-CSRF-Token.
 
   parameters:
     CsrfToken:
@@ -2462,11 +2518,48 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: Missing or invalid session
+      description: >
+        Missing or invalid credentials. Gateway-authenticated routes use
+        `TOKEN_EXPIRED`, `TOKEN_INVALID`, or `TOKEN_REVOKED` so the SPA can
+        refresh once and retry; refresh failures use `INVALID_REFRESH_TOKEN`
+        or `REFRESH_TOKEN_REUSED` and require signing in again.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+          examples:
+            tokenExpired:
+              summary: Access token expired (refresh and retry once)
+              value:
+                error:
+                  code: TOKEN_EXPIRED
+                  message: Access token has expired.
+                  details: []
+                  request_id: 3f1c9e7a
+            tokenInvalid:
+              summary: Access token failed verification
+              value:
+                error:
+                  code: TOKEN_INVALID
+                  message: Access token is invalid.
+                  details: []
+                  request_id: 3f1c9e7a
+            tokenRevoked:
+              summary: Session was revoked (logout, ban, role change)
+              value:
+                error:
+                  code: TOKEN_REVOKED
+                  message: Access token has been revoked.
+                  details: []
+                  request_id: 3f1c9e7a
+            refreshReused:
+              summary: Rotated refresh token reused; session revoked
+              value:
+                error:
+                  code: REFRESH_TOKEN_REUSED
+                  message: Refresh token reuse detected; sign in again.
+                  details: []
+                  request_id: 3f1c9e7a
     Forbidden:
       description: Authenticated but not authorized
       content:

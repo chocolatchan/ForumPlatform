@@ -26,8 +26,8 @@ Tài liệu này xác lập baseline kiến trúc chính thức cho Forum Platfo
 |---|---|---|---|
 | **ADR-001** | Dùng UUIDv4 cho ID public và ID liên service. PostgreSQL dùng kiểu `UUID`. | Approved | Không dùng ID tự tăng làm ID public; không tạo FK xuyên database/service. |
 | **ADR-002** | Collection lớn dùng cursor pagination opaque. `limit` mặc định 20, tối đa 50. | Approved | Sort ổn định, có tie-breaker như `(created_at DESC, id DESC)`. |
-| **ADR-003** | Dùng opaque server-side session qua cookie `forum_session`. Idle timeout 4 giờ, absolute timeout 24 giờ. | Approved | Cookie production `HttpOnly; Secure; SameSite=Lax; Path=/`; không lưu token đăng nhập trong localStorage. |
-| **ADR-004** | Dùng synchronizer CSRF token gắn với session, truyền qua `X-CSRF-Token`. Cung cấp endpoint `GET /api/v1/auth/csrf`. | Approved | Mọi mutation dùng session cookie phải kiểm tra CSRF (kể cả logout). |
+| **ADR-003** | Dùng opaque server-side session qua cookie `forum_session`. Idle timeout 4 giờ, absolute timeout 24 giờ. | Approved, amended by ADR-017 | Cookie production `HttpOnly; Secure; SameSite=Lax; Path=/`; không lưu token đăng nhập trong localStorage. ADR-017 bổ sung access JWT ngắn hạn + refresh cookie; cookie vẫn là fallback trong giai đoạn chuyển đổi. |
+| **ADR-004** | Dùng synchronizer CSRF token gắn với session, truyền qua `X-CSRF-Token`. Cung cấp endpoint `GET /api/v1/auth/csrf`. | Approved, amended by ADR-017 | Mọi mutation dùng session cookie phải kiểm tra CSRF (kể cả logout). Request có internal JWT hợp lệ do Gateway ký được miễn CSRF vì không dựa trên cookie ambient. |
 | **ADR-005** | Triệt tiêu Account Enumeration qua response trung tính (DEC-001). | Superseded by DEC-001 | Đăng ký và phục hồi tài khoản trả `202 Accepted` trung tính. |
 | **ADR-006** | Upload ảnh qua Content Service bằng `multipart/form-data`; lưu tại Object Storage. Quản lý attachment metadata. | Approved | File < 2 MB, định dạng JPG/PNG/WebP, magic bytes check, strip EXIF. Metadata lưu tại bảng `content.attachments` để theo dõi và dọn object mồ côi. |
 | **ADR-007** | Chuẩn hóa Thread Lifecycle và Soft Delete (DEC-003). | Superseded by DEC-003 | Thread dùng status `draft`, `published`, `hidden`, `deleted` cùng cờ `is_locked`, `is_pinned`. Comment dùng cờ `is_deleted`. Purge vật lý là batch job riêng. |
@@ -40,7 +40,7 @@ Tài liệu này xác lập baseline kiến trúc chính thức cho Forum Platfo
 | **ADR-014** | Dùng Transactional Outbox cho các domain events quan trọng. | Approved | Producer ghi business data và outbox trong cùng 1 transaction; consumer deduplicate theo `event_id`, có retry và dead-letter queue. |
 | **ADR-015** | Chuẩn hóa username/email trước khi unique check. Mật khẩu băm bằng Argon2id. | Approved | Normalization thống nhất ở validation, DB uniqueness và login. Không trim mật khẩu âm thầm. |
 | **ADR-016** | Khử trùng lặp lượt xem và lan truyền view count bất đồng bộ (DEC-005). | Superseded by DEC-005 | Cửa sổ 30 phút theo session/IP HMAC hash tại Interaction Service; outbox event `ThreadViewCountIncremented` cập nhật `content.threads.view_count`. |
-| **ADR-017** | Xác thực hybrid: access JWT ngắn hạn cho client → Gateway, refresh opaque trong HttpOnly cookie/session table, internal JWT do Gateway ký cho service. | Proposed (Phase 2+) | Chưa thay thế ADR-003/ADR-004. Giữ cookie fallback và CSRF cho tới khi hoàn tất rollout; chi tiết lộ trình tại `docs/audit/task_034_remediation_and_jwt_hybrid_plan.md`. |
+| **ADR-017** | Xác thực hybrid: access JWT ngắn hạn cho client → Gateway, refresh opaque trong HttpOnly cookie/session table, internal JWT do Gateway ký cho service. | Proposed (implemented Phases 2–6; rollout pending) | Bổ sung ADR-003/ADR-004, không thay thế trong giai đoạn chuyển đổi. `AUTH_MODE=hybrid` mặc định; cookie + CSRF vẫn hoạt động. Chi tiết lộ trình/gate tại `docs/audit/task_034_remediation_and_jwt_hybrid_plan.md`. |
 
 ---
 
@@ -80,7 +80,9 @@ Tài liệu này xác lập baseline kiến trúc chính thức cho Forum Platfo
 
 ## 5. ADR-017: Hybrid JWT Authentication (Proposed)
 
-**Trạng thái:** Proposed — chưa triển khai, chưa thay thế ADR-003/ADR-004.
+**Trạng thái:** Proposed — đã triển khai Phase 2–6 trong code; rollout production và
+việc xóa cookie fallback thuộc Phase 7–8. Chưa thay thế ADR-003/ADR-004 trong
+giai đoạn chuyển đổi.
 
 **Bối cảnh:** Session cookie opaque hiện tại đáp ứng tốt browser nhưng buộc mỗi request đi qua User Service hoặc tin identity header nội bộ. Các service đang tin `X-Forwarded-User-ID`/`X-Forwarded-Role` tạo rủi ro mạo danh nếu gọi trực tiếp service.
 
@@ -92,5 +94,8 @@ Tài liệu này xác lập baseline kiến trúc chính thức cho Forum Platfo
 4. Service nội bộ chỉ chấp nhận internal JWT hoặc cookie fallback; bỏ hoàn toàn việc tin identity header thô.
 5. Revocation tức thời dùng session table + Redis denylist theo `sid`; role change/ban/password reset phải có hiệu lực ngay.
 6. Thuật toán khuyến nghị EdDSA/Ed25519 (fallback RS256), có `kid` và key rotation; không dùng HS256 với secret chia sẻ toàn hệ thống.
+7. Khóa ký chia sẻ qua Docker secrets tại `/run/secrets/jwt_private_key` và
+   `/run/secrets/jwt_public_key` (biến `JWT_PRIVATE_KEY_FILE`/`JWT_PUBLIC_KEY_FILE`).
+   Chỉ User Service và Gateway nhận private key; các service verify chỉ nhận public key.
 
 **Hệ quả:** Không big-bang; triển khai theo phase với feature flag `AUTH_MODE=cookie|hybrid|jwt`, giữ cookie fallback và CSRF trong giai đoạn chuyển đổi. Kế hoạch chi tiết, gate nghiệm thu và rollback nằm tại `docs/audit/task_034_remediation_and_jwt_hybrid_plan.md`.

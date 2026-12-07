@@ -16,7 +16,7 @@ from src.common.logging import configure_logging
 from src.common.metrics import MetricsRegistry, setup_metrics_endpoint
 from src.common.rate_limit import SlidingWindowRateLimiter, get_client_ip
 from src.gateway.auth import GatewayAuthenticator, GatewayAuthError, is_public_path
-from src.gateway.config import gateway_settings
+from src.gateway.config import GatewaySettings, gateway_settings
 from src.gateway.forwarder import forward_request, get_or_generate_request_id
 from src.gateway.router import GatewayRouter
 
@@ -91,15 +91,25 @@ app = FastAPI(
 
 setup_metrics_endpoint(app, metrics_registry)
 
-if gateway_settings.cors_allowed_origins:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=gateway_settings.cors_allowed_origins,
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-        allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Request-ID"],
-        expose_headers=["X-Request-ID"],
-    )
+
+def cors_middleware_options(
+    settings: GatewaySettings = gateway_settings,
+) -> dict[str, object] | None:
+    """Return hardened CORS options, or ``None`` when no origin is allowlisted."""
+    if not settings.cors_allowed_origins:
+        return None
+    return {
+        "allow_origins": list(settings.cors_allowed_origins),
+        "allow_credentials": True,
+        "allow_methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+        "allow_headers": ["Authorization", "Content-Type", "X-CSRF-Token", "X-Request-ID"],
+        "expose_headers": ["X-Request-ID"],
+    }
+
+
+_cors_options = cors_middleware_options()
+if _cors_options is not None:
+    app.add_middleware(CORSMiddleware, **_cors_options)  # type: ignore[arg-type]
 
 
 def custom_openapi() -> dict:
