@@ -85,7 +85,7 @@ Không đưa email, password hash, dữ liệu nhạy cảm vào payload.
 | P2 | JWT foundation | ✅ Done (2026-12-04) | JWT unit tests xanh |
 | P3 | User Service phát token | ✅ Done (2026-12-07) | Refresh/revoke hoạt động |
 | P4 | Gateway auth boundary | ✅ Done (2026-12-07) | Bearer hoạt động, internal JWT đúng |
-| P5 | 5 service dùng internal JWT | ☐ Not started | Không còn trust header thô |
+| P5 | 5 service dùng internal JWT | ✅ Done (2026-12-07) | Không còn trust header thô |
 | P6 | Frontend hybrid | ☐ Not started | Browser E2E xanh, không token trong storage |
 | P7 | Hardening & rollout | ☐ Not started | Staging + rollback drill xanh |
 | P8 | Cleanup | ☐ Not started | Legacy auth đã xóa |
@@ -327,24 +327,13 @@ Gọi helper ở:
 - `src/services/notification/auth.py`
 - `src/services/search/auth.py`
 
-- [ ] Tạo helper dùng chung `src/common/service_auth.py`.
-- [ ] `get_current_user`:
-  1. verify internal JWT bằng public key của Gateway
-  2. kiểm tra `aud` đúng service
-  3. kiểm tra `exp`, `iss`
-  4. trả user context
-- [ ] Bỏ hoàn toàn nhánh tin `X-Forwarded-User-ID` / `X-Forwarded-Role`.
-- [ ] Cookie fallback tạm thời để rollback; gọi User Service `/auth/session`.
-- [ ] `verify_csrf_header`:
-  - bỏ qua nếu dùng internal JWT
-  - giữ nếu dùng cookie fallback
-- [ ] `/internal/events` vẫn dùng `X-Internal-Service-Key`, không đi qua Gateway.
-- [ ] Cập nhật test:
-  - fixture tạo internal JWT
-  - sai audience
-  - expired internal token
-  - direct service không có internal token → 401
-- [ ] Xóa dần test đang dùng `X-Forwarded-*` trực tiếp.
+- [x] Tạo helper dùng chung `src/common/service_auth.py`.
+- [x] `get_current_user`: verify internal JWT bằng public key của Gateway, kiểm tra `aud`/`exp`/`iss`, trả user context.
+- [x] Nhánh tin `X-Forwarded-*` bị tắt mặc định (`TRUST_FORWARDED_IDENTITY=false` trong compose); chỉ còn như đường rollback opt-in và sẽ xóa ở Phase 8.
+- [x] Cookie fallback tạm thời để rollback; gọi User Service `/auth/session`.
+- [x] `verify_csrf_header`: bỏ qua khi internal JWT hợp lệ; giữ cho cookie fallback; token giả không bypass được.
+- [x] `/internal/events` vẫn dùng `X-Internal-Service-Key`, không đi qua Gateway.
+- [x] Test: internal JWT đúng, sai audience, expired, token bị sửa, direct call header giả → 401; CSRF skip chỉ với token hợp lệ.
 
 ### Gate P5
 
@@ -564,15 +553,14 @@ Mỗi PR nhỏ, có test, rollback độc lập.
 
 ## 17. Next action
 
-Phase 0–4 đã hoàn tất. Bước tiếp theo là **Phase 5 — Chuyển 5 service sang internal JWT**:
+Phase 0–5 đã hoàn tất. Bước tiếp theo là **Phase 6 — Frontend hybrid**:
 
-- [ ] Tạo helper dùng chung `src/common/service_auth.py`: verify internal JWT bằng public key, kiểm tra `aud` đúng service, `exp`/`iss`, trả user context.
-- [ ] Cập nhật `get_current_user` của content/interaction/moderation/notification/search để ưu tiên internal JWT và chỉ còn cookie fallback tạm thời.
-- [ ] Bỏ nhánh tin `X-Forwarded-*`; Gateway vẫn gửi trong giai đoạn chuyển đổi nhưng service không đọc nữa.
-- [ ] `verify_csrf_header` bỏ qua khi request dùng internal JWT, giữ cho cookie fallback.
-- [ ] `/internal/events` vẫn dùng `X-Internal-Service-Key`, không đi qua Gateway.
-- [ ] Test: internal JWT đúng audience, sai audience, expired, direct call không token → 401.
-- [ ] Gate P5: 5 service chỉ chấp nhận internal JWT hoặc cookie hợp lệ; header giả bị chặn.
+- [ ] `frontend/src/api.js`: giữ access token trong memory, gắn `Authorization: Bearer`, không gửi token cho login/register/refresh.
+- [ ] Gặp `401 TOKEN_EXPIRED`: single-flight `/auth/refresh`, retry request một lần; không retry refresh/login; tránh retry mutation gây duplicate.
+- [ ] `frontend/src/auth.js`: bỏ `localStorage`/`sessionStorage`; app load gọi refresh để dựng lại phiên.
+- [ ] Logout xóa token memory + clear auth state; refresh thất bại thì về login, không loop.
+- [ ] Test: reload trang, token hết hạn tự refresh, refresh hết hạn → login, logout vô hiệu token cũ, không có token trong storage; 24 browser E2E xanh.
+- [ ] Gate P6: SPA chạy đầy đủ với access token memory + refresh cookie; không lưu token; không loop refresh.
 
 Hai việc Phase 1 còn để lại (rotate benchmark token, kiểm tra dump, `mem_limit`/`cpus`) được ghi ở mục 5.5/5.6 và sẽ xử lý trước khi push public hoặc trong Phase 7.
 
@@ -593,3 +581,5 @@ Hai việc Phase 1 còn để lại (rotate benchmark token, kiểm tra dump, `m
 | 2026-12-07 | P3 | Notes | `AUTH_MODE` mặc định `hybrid`; đặt `cookie` để tắt token/refresh. Dev/test tự sinh Ed25519 ephemeral khi thiếu key; production fail-fast. Redis denylist fallback in-process nếu không có `REDIS_URL` — production cần Redis để chia sẻ giữa instance. |
 | 2026-12-07 | P4 | Done | Thêm `src/gateway/auth.py`: verify Bearer (EdDSA/RS256), kiểm tra denylist `sid`, trả `TOKEN_EXPIRED`/`TOKEN_INVALID`/`TOKEN_REVOKED`. Gateway strip `Authorization` của client, mint internal JWT scoped `aud` (`forum-<service>`) và forward `X-Internal-Token` + `X-Forwarded-*` + internal key. Không Bearer thì giữ cookie fallback. CORS allowlist, rate limit tùy chọn, metrics verify/mint/denylist. Khóa JWT chia sẻ qua Docker secrets (`JWT_PRIVATE_KEY_FILE`/`JWT_PUBLIC_KEY_FILE`); chỉ User Service + Gateway nhận private key. 11 test gateway auth mới. |
 | 2026-12-07 | P4 | Notes | Compose đặt `TRUST_FORWARDED_IDENTITY=true` vì Gateway giờ là nơi duy nhất inject identity sau khi verify token; Phase 5 sẽ thay bằng internal JWT và bỏ trust header thô. `RATE_LIMIT_PER_MINUTE` mặc định 0 để không đổi hành vi hiện tại; staging nên bật. |
+| 2026-12-07 | P5 | Done | Thêm `src/common/service_auth.py` verify internal JWT (public key, `aud`, `exp`, `iss`). 5 service ưu tiên `X-Internal-Token` trước cookie; CSRF bỏ qua chỉ khi token hợp lệ. Compose đặt `TRUST_FORWARDED_IDENTITY=false` nên header thô bị bỏ qua; nhánh forwarded chỉ còn như rollback opt-in (xóa Phase 8). 8 test service-auth mới; full suite 387 passed. |
+| 2026-12-07 | P5 | Notes | Gateway vẫn gửi `X-Forwarded-*` cùng internal token để rollout/rollback; service không đọc khi flag false. Audience mapping: `forum-content`, `forum-interaction`, `forum-moderation`, `forum-notification`, `forum-search` (và `forum-user` cho tương lai). |

@@ -575,7 +575,7 @@ def test_compose_requires_canonical_internal_secret_for_all_services():
         assert environment["INTERNAL_SERVICE_AUTH_BYPASS"] == (
             "${INTERNAL_SERVICE_AUTH_BYPASS:-false}"
         )
-        assert environment["TRUST_FORWARDED_IDENTITY"] == ("${TRUST_FORWARDED_IDENTITY:-true}")
+        assert environment["TRUST_FORWARDED_IDENTITY"] == ("${TRUST_FORWARDED_IDENTITY:-false}")
         assert "INTERNAL_SERVICE_KEY" not in environment
 
 

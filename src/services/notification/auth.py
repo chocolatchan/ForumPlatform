@@ -9,6 +9,7 @@ from fastapi import Depends, HTTPException, Request, status
 
 from src.common.forwarded_identity import resolve_forwarded_identity
 from src.common.internal_auth import verify_internal_service_request
+from src.common.service_auth import INTERNAL_TOKEN_HEADER, resolve_internal_identity
 from src.services.notification.config import notification_settings
 from src.services.user.security import verify_csrf_token
 
@@ -43,6 +44,13 @@ async def get_current_user(request: Request) -> NotificationUser:
     """Validate session cookie against User Service or resolve trusted identity."""
     cookie_name = notification_settings.session_cookie_name
     session_token = request.cookies.get(cookie_name)
+    internal = resolve_internal_identity(request, notification_settings, "forum-notification")
+    if internal is not None:
+        return NotificationUser(
+            id=internal.user_id,
+            username=internal.username,
+            role=internal.role,
+        )
 
     forwarded = resolve_forwarded_identity(request, notification_settings)
     if forwarded is not None:
@@ -131,6 +139,9 @@ def require_role(*allowed_roles: str):
 
 async def verify_csrf_header(request: Request) -> None:
     """Enforce synchronizer CSRF token check (ADR-004) on state-changing requests."""
+    if INTERNAL_TOKEN_HEADER in request.headers:
+        resolve_internal_identity(request, notification_settings, "forum-notification")
+        return
     cookie_name = notification_settings.session_cookie_name
     if cookie_name not in request.cookies:
         return
