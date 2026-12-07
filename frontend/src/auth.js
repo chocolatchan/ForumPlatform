@@ -10,6 +10,15 @@ export class AuthManager {
     this.currentUser = null;
     this.sessionInfo = null;
     this.listeners = [];
+    this._channel =
+      typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("forum_auth") : null;
+    if (this._channel) {
+      this._channel.onmessage = (event) => {
+        if (event?.data?.type === "logout") {
+          this.clear({ broadcast: false });
+        }
+      };
+    }
   }
 
   subscribe(listener) {
@@ -79,11 +88,14 @@ export class AuthManager {
   /**
    * Clear state upon logout.
    */
-  clear() {
+  clear({ broadcast = true } = {}) {
     this.currentUser = null;
     this.sessionInfo = null;
     this.api.clearAccessToken();
     this.notify();
+    if (broadcast && this._channel) {
+      this._channel.postMessage({ type: "logout" });
+    }
   }
 
   /**

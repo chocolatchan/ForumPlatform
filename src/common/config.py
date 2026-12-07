@@ -1,9 +1,28 @@
 """Base configuration using Pydantic Settings."""
 
-from typing import Self
+import json
+from typing import Annotated, Self
 
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+def parse_csv_or_json_list(value: object) -> list[str]:
+    """Parse either a JSON array or a comma-separated string into ``list[str]``."""
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            parsed = json.loads(stripped)
+            if isinstance(parsed, list):
+                return [str(item).strip() for item in parsed if str(item).strip()]
+        return [item.strip() for item in stripped.split(",") if item.strip()]
+    if isinstance(value, (list, tuple, set)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    raise ValueError(f"Expected list or comma-separated string, got {type(value).__name__}")
 
 
 class BaseServiceSettings(BaseSettings):
@@ -45,10 +64,15 @@ class BaseServiceSettings(BaseSettings):
             "carries a valid internal service key. Disabled by default."
         ),
     )
-    trusted_proxies: list[str] = Field(
+    trusted_proxies: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["127.0.0.1", "::1", "gateway"],
         description="List of trusted reverse proxy IPs / hostnames for X-Forwarded-For parsing",
     )
+
+    @field_validator("trusted_proxies", mode="before")
+    @classmethod
+    def _parse_trusted_proxies(cls, value: object) -> list[str]:
+        return parse_csv_or_json_list(value)
 
     # JWT signing/verification (ADR-017, hybrid/BFF rollout)
     jwt_algorithm: str = Field(

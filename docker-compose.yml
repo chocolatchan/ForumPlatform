@@ -121,7 +121,7 @@ services:
       INTERNAL_SERVICE_AUTH_BYPASS: ${INTERNAL_SERVICE_AUTH_BYPASS:-false}
       TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
       ENABLE_TEST_ENDPOINTS: ${ENABLE_TEST_ENDPOINTS:-true}
-      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1,172.28.0.10}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,::1,172.28.0.100}
     ports:
       - "127.0.0.1:8001:8001"
     secrets:
@@ -382,7 +382,7 @@ services:
       retries: 3
     networks:
       forum_network:
-        ipv4_address: 172.28.0.10
+        ipv4_address: 172.28.0.100
 
 networks:
   forum_network:

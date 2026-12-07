@@ -1,7 +1,11 @@
 """API Gateway configuration."""
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import Annotated
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from src.common.config import parse_csv_or_json_list
 
 
 class GatewaySettings(BaseSettings):
@@ -40,7 +44,7 @@ class GatewaySettings(BaseSettings):
         default="",
         description="Redis URL for the access-token denylist; empty uses in-process state.",
     )
-    trusted_proxies: list[str] = Field(
+    trusted_proxies: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["127.0.0.1", "::1"],
         description="Trusted peers allowed to supply X-Forwarded-For to the Gateway.",
     )
@@ -48,10 +52,16 @@ class GatewaySettings(BaseSettings):
         default="",
         description="Shared internal key forwarded with Gateway-asserted identity.",
     )
-    cors_allowed_origins: list[str] = Field(
+    cors_allowed_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
         description="Explicit browser origins allowed to call the public API.",
     )
+
+    @field_validator("trusted_proxies", "cors_allowed_origins", mode="before")
+    @classmethod
+    def _parse_string_lists(cls, value: object) -> list[str]:
+        return parse_csv_or_json_list(value)
+
     rate_limit_per_minute: int = Field(
         default=0,
         ge=0,
