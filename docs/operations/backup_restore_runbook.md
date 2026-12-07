@@ -148,7 +148,7 @@ Expected revision heads for the current repository:
 
 | Service | Read-only check database | Expected revision |
 |---|---|---|
-| users | `restore_drill_20261023_forum_users` | `users_0003` |
+| users | `restore_drill_20261023_forum_users` | `users_0004` |
 | content | `restore_drill_20261023_forum_content` | `content_0003` |
 | interactions | `restore_drill_20261023_forum_interactions` | `interactions_0002` |
 | moderation | `restore_drill_20261023_forum_moderation` | `moderation_0003` |

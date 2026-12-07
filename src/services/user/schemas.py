@@ -82,6 +82,12 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class RefreshRequest(BaseModel):
+    """Optional body fallback when the refresh cookie is unavailable."""
+
+    refresh_token: str | None = None
+
+
 class RecoveryRequest(BaseModel):
     email: str
 

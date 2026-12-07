@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,6 +54,7 @@ from src.services.user.schemas import (
     LoginRequest,
     RecoveryRequest,
     RecoveryVerifyRequest,
+    RefreshRequest,
     RegisterRequest,
     ResendOtpRequest,
     ResetPasswordRequest,
@@ -70,6 +71,12 @@ from src.services.user.security import (
     hash_secret,
     verify_otp_hash,
     verify_password,
+)
+from src.services.user.session_tokens import (
+    deny_session_ids,
+    issue_access_token,
+    revoke_active_sessions,
+    token_denylist,
 )
 
 logger = logging.getLogger(__name__)
@@ -92,6 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await outbox_worker.start()
     yield
     await outbox_worker.stop()
+    await token_denylist.close()
     await user_db.close()
 
 
@@ -111,6 +119,10 @@ rate_limiter_register = SlidingWindowRateLimiter(
 )
 rate_limiter_login = SlidingWindowRateLimiter(
     max_requests=user_settings.rate_limit_login_max,
+    window_seconds=user_settings.rate_limit_window_seconds,
+)
+rate_limiter_refresh = SlidingWindowRateLimiter(
+    max_requests=user_settings.rate_limit_refresh_max,
     window_seconds=user_settings.rate_limit_window_seconds,
 )
 rate_limiter_verify_otp = SlidingWindowRateLimiter(
@@ -589,8 +601,9 @@ async def login(req: LoginRequest, response: Response, request: Request) -> JSON
             seconds=user_settings.session_absolute_timeout_seconds
         )
 
+        session_id = uuid.uuid4()
         session_record = Session(
-            id=uuid.uuid4(),
+            id=session_id,
             account_id=account.id,
             session_token_hash=session_token_hash,
             created_at=now,
@@ -616,10 +629,207 @@ async def login(req: LoginRequest, response: Response, request: Request) -> JSON
         path="/",
     )
 
+    content: dict[str, object] = {
+        "user": {
+            "id": str(account.id),
+            "username": account.username,
+            "display_name": account.display_name,
+            "bio": account.bio,
+            "role": account.role,
+        },
+        "session": {
+            "idle_expires_at": idle_expires_at.isoformat(),
+            "absolute_expires_at": absolute_expires_at.isoformat(),
+        },
+    }
+    if user_settings.auth_mode in ("hybrid", "jwt"):
+        access_token, expires_in = issue_access_token(account, session_id, now=now)
+        content.update(
+            {
+                "access_token": access_token,
+                "token_type": "Bearer",
+                "expires_in": expires_in,
+            }
+        )
+
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        headers=dict(response.headers),
+        content=content,
+    )
+
+
+# --- FR-4: Refresh with rotation (hybrid/BFF, ADR-017) ---
+@app.post("/auth/refresh", tags=["Auth"])
+async def refresh_session(
+    request: Request,
+    response: Response,
+    req: RefreshRequest | None = None,
+) -> JSONResponse:
+    """Rotate the opaque refresh cookie and issue a fresh access token.
+
+    A short grace window keeps concurrent tabs working. Reuse of a rotated
+    refresh token after that window revokes the session family immediately.
+    """
+    client_ip = get_client_ip(request, user_settings.trusted_proxies)
+    if not rate_limiter_refresh.is_allowed(f"{client_ip}:refresh"):
+        return error_response(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="RATE_LIMITED",
+            message="Too many token refresh attempts. Please try again later.",
+            request=request,
+        )
+
+    if user_settings.auth_mode == "cookie":
+        return error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="REFRESH_DISABLED",
+            message="Token refresh is disabled while AUTH_MODE=cookie.",
+            request=request,
+        )
+
+    presented_token = request.cookies.get(user_settings.session_cookie_name)
+    if not presented_token and req is not None:
+        presented_token = req.refresh_token
+    if not presented_token:
+        return error_response(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="INVALID_REFRESH_TOKEN",
+            message="Refresh token is missing.",
+            request=request,
+        )
+
+    presented_hash = hash_secret(presented_token)
+    new_refresh_token = generate_session_token()
+    new_refresh_hash = hash_secret(new_refresh_token)
+    now = datetime.now(UTC)
+
+    failure: tuple[int, str, str] | None = None
+    reuse_detected = False
+    revoked_session_id: uuid.UUID | None = None
+    account: Account | None = None
+    session_id: uuid.UUID | None = None
+    idle_expires_at: datetime | None = None
+    absolute_expires_at: datetime | None = None
+
+    async with user_db.transaction() as db_session:
+        query = (
+            select(Session, Account)
+            .join(Account, Session.account_id == Account.id)
+            .where(
+                or_(
+                    Session.session_token_hash == presented_hash,
+                    Session.previous_token_hash == presented_hash,
+                )
+            )
+            .with_for_update()
+        )
+        result = (await db_session.execute(query)).first()
+
+        if not result:
+            failure = (
+                status.HTTP_401_UNAUTHORIZED,
+                "INVALID_REFRESH_TOKEN",
+                "Refresh token is invalid or expired.",
+            )
+        else:
+            session_obj, found_account = result
+            abs_exp = ensure_utc(session_obj.absolute_expires_at)
+            idle_exp = ensure_utc(session_obj.idle_expires_at)
+
+            if session_obj.revoked_at is not None:
+                failure = (
+                    status.HTTP_401_UNAUTHORIZED,
+                    "INVALID_REFRESH_TOKEN",
+                    "Session has been revoked.",
+                )
+            elif found_account.is_banned:
+                failure = (
+                    status.HTTP_403_FORBIDDEN,
+                    "ACCOUNT_BANNED",
+                    "Account has been suspended or banned.",
+                )
+            elif (abs_exp is not None and now > abs_exp) or (
+                idle_exp is not None and now > idle_exp
+            ):
+                failure = (
+                    status.HTTP_401_UNAUTHORIZED,
+                    "INVALID_REFRESH_TOKEN",
+                    "Session has expired.",
+                )
+            else:
+                is_current = session_obj.session_token_hash == presented_hash
+                if not is_current:
+                    grace_until = ensure_utc(session_obj.previous_token_valid_until)
+                    if grace_until is None or now > grace_until:
+                        # A rotated token was replayed after the grace window.
+                        session_obj.revoked_at = now
+                        session_obj.revocation_reason = "refresh_token_reuse"
+                        reuse_detected = True
+                        revoked_session_id = session_obj.id
+
+                if not reuse_detected:
+                    abs_exp_clean = abs_exp or now
+                    session_obj.previous_token_hash = presented_hash
+                    session_obj.previous_token_valid_until = now + timedelta(
+                        seconds=user_settings.jwt_refresh_grace_seconds
+                    )
+                    session_obj.session_token_hash = new_refresh_hash
+                    session_obj.last_seen_at = now
+                    session_obj.idle_expires_at = min(
+                        now + timedelta(seconds=user_settings.session_idle_timeout_seconds),
+                        abs_exp_clean,
+                    )
+                    account = found_account
+                    session_id = session_obj.id
+                    idle_expires_at = session_obj.idle_expires_at
+                    absolute_expires_at = session_obj.absolute_expires_at
+
+    if reuse_detected and revoked_session_id is not None:
+        await deny_session_ids([revoked_session_id])
+        return error_response(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="REFRESH_TOKEN_REUSED",
+            message="Refresh token reuse detected; the session has been revoked.",
+            request=request,
+        )
+
+    if failure is not None:
+        status_code, code, message = failure
+        return error_response(
+            status_code=status_code,
+            code=code,
+            message=message,
+            request=request,
+        )
+
+    if account is None or session_id is None:
+        return error_response(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="INVALID_REFRESH_TOKEN",
+            message="Refresh token is invalid or expired.",
+            request=request,
+        )
+
+    cookie_secure = user_settings.is_cookie_secure()
+    response.set_cookie(
+        key=user_settings.session_cookie_name,
+        value=new_refresh_token,
+        max_age=user_settings.session_absolute_timeout_seconds,
+        httponly=True,
+        secure=cookie_secure,
+        samesite="lax",
+        path="/",
+    )
+
+    access_token, expires_in = issue_access_token(account, session_id, now=now)
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         headers=dict(response.headers),
         content={
+            "access_token": access_token,
+            "token_type": "Bearer",
+            "expires_in": expires_in,
             "user": {
                 "id": str(account.id),
                 "username": account.username,
@@ -628,8 +838,10 @@ async def login(req: LoginRequest, response: Response, request: Request) -> JSON
                 "role": account.role,
             },
             "session": {
-                "idle_expires_at": idle_expires_at.isoformat(),
-                "absolute_expires_at": absolute_expires_at.isoformat(),
+                "idle_expires_at": (idle_expires_at.isoformat() if idle_expires_at else None),
+                "absolute_expires_at": (
+                    absolute_expires_at.isoformat() if absolute_expires_at else None
+                ),
             },
         },
     )
@@ -643,6 +855,7 @@ async def logout(
 ) -> Response:
     """Revoke current session and clear session cookie."""
     now = datetime.now(UTC)
+    revoked_session_id = ctx.session.id
 
     async with user_db.transaction() as db_session:
         s_query = select(Session).where(Session.id == ctx.session.id)
@@ -650,6 +863,8 @@ async def logout(
         if current_s:
             current_s.revoked_at = now
             current_s.revocation_reason = "user_logout"
+
+    await deny_session_ids([revoked_session_id])
 
     # Delete cookie
     cookie_secure = user_settings.is_cookie_secure()
@@ -1177,6 +1392,7 @@ async def recovery_reset(req: ResetPasswordRequest, request: Request) -> Respons
             request=request,
         )
 
+    revoked_ids: list[uuid.UUID] = []
     async with user_db.transaction() as session:
         # Lock account first to keep a consistent Account -> token lock order
         acc_stmt = select(Account).where(Account.id == ticket_account_id).with_for_update()
@@ -1258,15 +1474,14 @@ async def recovery_reset(req: ResetPasswordRequest, request: Request) -> Respons
         account.password_changed_at = now
 
         # Revoke ALL active sessions for this account (ADR-003)
-        await session.execute(
-            update(Session)
-            .where(
-                Session.account_id == account.id,
-                Session.revoked_at.is_(None),
-            )
-            .values(revoked_at=now, revocation_reason="password_reset")
+        revoked_ids = await revoke_active_sessions(
+            session,
+            account_id=account.id,
+            reason="password_reset",
+            now=now,
         )
 
+    await deny_session_ids(revoked_ids)
     logger.info("Password reset successfully for account %s; all sessions revoked.", account.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -1726,6 +1941,7 @@ async def change_password(
 
     # 3. Hash new password and update account in atomic transaction
     new_hash = hash_password(req.new_password)
+    revoked_ids: list[uuid.UUID] = []
 
     async with user_db.transaction() as db_session:
         acc_query = select(Account).where(Account.id == ctx.user.id).with_for_update()
@@ -1744,16 +1960,15 @@ async def change_password(
         account.password_changed_at = now
 
         # Revoke all OTHER active sessions for this account
-        await db_session.execute(
-            update(Session)
-            .where(
-                Session.account_id == account.id,
-                Session.id != ctx.session.id,
-                Session.revoked_at.is_(None),
-            )
-            .values(revoked_at=now, revocation_reason="password_changed")
+        revoked_ids = await revoke_active_sessions(
+            db_session,
+            account_id=account.id,
+            reason="password_changed",
+            now=now,
+            exclude_session_id=ctx.session.id,
         )
 
+    await deny_session_ids(revoked_ids)
     logger.info(
         "Password successfully updated for user %s; other sessions revoked.",
         ctx.user.id,
@@ -1837,6 +2052,7 @@ async def admin_change_user_role(
     request: Request,
 ) -> JSONResponse:
     """Modify user role (Admin only)."""
+    revoked_ids: list[uuid.UUID] = []
     async with user_db.transaction() as db_session:
         query = select(Account).where(Account.id == user_id)
         account = (await db_session.execute(query)).scalar_one_or_none()
@@ -1851,14 +2067,14 @@ async def admin_change_user_role(
 
         # Security hardening: invalidate active sessions when role changes
         # to ensure role changes take immediate effect across all sessions
-        from sqlalchemy import update
-
-        await db_session.execute(
-            update(Session)
-            .where(Session.account_id == user_id, Session.revoked_at.is_(None))
-            .values(revoked_at=datetime.now(UTC), revocation_reason="role_change")
+        revoked_ids = await revoke_active_sessions(
+            db_session,
+            account_id=user_id,
+            reason="role_change",
+            now=datetime.now(UTC),
         )
 
+    await deny_session_ids(revoked_ids)
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={
@@ -1885,6 +2101,7 @@ async def admin_ban_user(
     request: Request,
 ) -> JSONResponse:
     """Ban or unban a user account (Admin/Moderator)."""
+    revoked_ids: list[uuid.UUID] = []
     async with user_db.transaction() as db_session:
         query = select(Account).where(Account.id == user_id)
         account = (await db_session.execute(query)).scalar_one_or_none()
@@ -1900,14 +2117,14 @@ async def admin_ban_user(
         account.ban_reason = req.ban_reason if req.is_banned else None
 
         if req.is_banned:
-            from sqlalchemy import update
-
-            await db_session.execute(
-                update(Session)
-                .where(Session.account_id == user_id, Session.revoked_at.is_(None))
-                .values(revoked_at=datetime.now(UTC), revocation_reason="account_banned")
+            revoked_ids = await revoke_active_sessions(
+                db_session,
+                account_id=user_id,
+                reason="account_banned",
+                now=datetime.now(UTC),
             )
 
+    await deny_session_ids(revoked_ids)
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={

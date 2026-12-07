@@ -1,4 +1,4 @@
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
@@ -33,12 +33,41 @@ class UserSettings(BaseServiceSettings):
         ),
     )
 
+    # Hybrid JWT/BFF rollout (ADR-017)
+    auth_mode: Literal["cookie", "hybrid", "jwt"] = Field(
+        default="hybrid",
+        description=(
+            "cookie: opaque session only; hybrid: cookie + access token; "
+            "jwt: access token primary. Cookie fallback stays available in hybrid."
+        ),
+    )
+    jwt_refresh_grace_seconds: int = Field(
+        default=30,
+        ge=0,
+        le=300,
+        description=(
+            "Window during which a rotated refresh token is still accepted, so "
+            "concurrent tabs do not log the user out. Reuse after this window "
+            "revokes the session family."
+        ),
+    )
+    redis_url: str = Field(
+        default="",
+        description=(
+            "Redis URL for the access-token denylist. When empty (development/test), "
+            "an in-process denylist is used."
+        ),
+    )
+
     # Rate Limiting Settings
     rate_limit_register_max: int = Field(
         default=10, description="Max register attempts per minute per IP"
     )
     rate_limit_login_max: int = Field(
         default=10, description="Max login attempts per minute per IP"
+    )
+    rate_limit_refresh_max: int = Field(
+        default=30, description="Max token refresh attempts per minute per IP"
     )
     rate_limit_verify_otp_max: int = Field(
         default=15, description="Max verify attempts per minute per IP"

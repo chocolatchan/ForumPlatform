@@ -168,6 +168,36 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh cookie and issue a new access token
+      operationId: refreshSession
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Refresh cookie rotated and a new access token issued
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+                example: forum_session=...; Path=/; HttpOnly; Secure; SameSite=Lax
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /auth/logout:
     post:
       tags: [Auth]
@@ -1902,10 +1932,27 @@ components:
         password:
           type: string
 
+    RefreshRequest:
+      type: object
+      properties:
+        refresh_token:
+          type: string
+          nullable: true
+          description: Optional body fallback when the forum_session cookie is unavailable.
+
     LoginResponse:
       type: object
       required: [user, session]
       properties:
+        access_token:
+          type: string
+          description: Short-lived access token (hybrid/jwt auth modes only).
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          description: Access-token lifetime in seconds.
         user:
           $ref: '#/components/schemas/UserPublic'
         session:

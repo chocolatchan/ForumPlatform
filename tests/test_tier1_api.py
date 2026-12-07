@@ -34,6 +34,7 @@ async def test_gateway_swagger_docs_and_openapi_json():
         assert spec["openapi"] == "3.1.0"
         assert spec["info"]["title"] == "Forum Platform Public API"
         assert len(spec["paths"]) >= 48
+        assert "/auth/refresh" in spec["paths"]
         # Server URL points to Gateway
         assert any("localhost:8000" in s["url"] for s in spec["servers"])
 

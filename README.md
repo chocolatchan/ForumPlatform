@@ -129,7 +129,7 @@ Access the interactive public Swagger UI through the Gateway:
 - **ReDoc:** [http://localhost:8000/redoc](http://localhost:8000/redoc)
 - **Canonical OpenAPI 3.1 Document:** [http://localhost:8000/openapi.json](http://localhost:8000/openapi.json)
 
-The Swagger UI points directly to the Gateway (`http://localhost:8000/api/v1`), exposing all 63 public operations with real database-backed Tier I CRUD integration across all 6 microservices.
+The Swagger UI points directly to the Gateway (`http://localhost:8000/api/v1`), exposing all 64 public operations with real database-backed Tier I CRUD integration across all 6 microservices.
 
 ---
 

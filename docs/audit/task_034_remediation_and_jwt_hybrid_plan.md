@@ -83,7 +83,7 @@ Không đưa email, password hash, dữ liệu nhạy cảm vào payload.
 | P0 | Baseline & CI | ✅ Done (2026-12-04) | CI xanh, ADR được review |
 | P1 | Đóng lỗ hổng P0/P1 | ✅ Done (2026-12-04) | Direct spoof bị chặn, port nội bộ đóng |
 | P2 | JWT foundation | ✅ Done (2026-12-04) | JWT unit tests xanh |
-| P3 | User Service phát token | ☐ Not started | Refresh/revoke hoạt động |
+| P3 | User Service phát token | ✅ Done (2026-12-07) | Refresh/revoke hoạt động |
 | P4 | Gateway auth boundary | ☐ Not started | Bearer hoạt động, internal JWT đúng |
 | P5 | 5 service dùng internal JWT | ☐ Not started | Không còn trust header thô |
 | P6 | Frontend hybrid | ☐ Not started | Browser E2E xanh, không token trong storage |
@@ -227,7 +227,7 @@ Chưa đổi hành vi login; chỉ thêm hạ tầng token.
 
 ### 7.1. Login
 
-- [ ] `POST /auth/login` trả thêm:
+- [x] `POST /auth/login` trả thêm:
 
 ```json
 {
@@ -239,27 +239,18 @@ Chưa đổi hành vi login; chỉ thêm hạ tầng token.
 }
 ```
 
-- [ ] Vẫn set cookie `forum_session` như cũ.
-- [ ] Cookie tiếp tục là refresh token.
+- [x] Vẫn set cookie `forum_session` như cũ.
+- [x] Cookie tiếp tục là refresh token; `AUTH_MODE=cookie` tắt access token/refresh.
 
 ### 7.2. Refresh endpoint
 
-- [ ] Thêm `POST /auth/refresh`.
-- [ ] Nhận refresh token từ cookie `forum_session` hoặc body `refresh_token`.
-- [ ] Kiểm tra:
-  - session tồn tại
-  - chưa revoke
-  - chưa hết idle/absolute timeout
-  - account chưa bị ban
-- [ ] Rotate refresh token:
-  - cập nhật `session_token_hash`
-  - cập nhật `last_seen_at`, `idle_expires_at`
-  - trả access token mới
-- [ ] Xử lý race nhiều tab:
-  - frontend single-flight refresh, hoặc
-  - grace window 30 giây cho token cũ.
-- [ ] Nếu refresh token cũ bị dùng lại sau rotation: revoke toàn bộ session family.
-- [ ] Có thể thêm `refresh_family_id`, `replaced_by` nếu cần reuse detection chắc chắn.
+- [x] Thêm `POST /auth/refresh`.
+- [x] Nhận refresh token từ cookie `forum_session` hoặc body `refresh_token`.
+- [x] Kiểm tra: session tồn tại, chưa revoke, chưa hết idle/absolute timeout, account chưa bị ban.
+- [x] Rotate refresh token: cập nhật `session_token_hash`, `previous_token_hash`, `previous_token_valid_until`, `last_seen_at`, `idle_expires_at`; trả access token mới.
+- [x] Xử lý race nhiều tab bằng grace window 30 giây (`JWT_REFRESH_GRACE_SECONDS`) cho token cũ.
+- [x] Refresh token cũ dùng lại sau grace window: revoke session + denylist ngay (`REFRESH_TOKEN_REUSED`).
+- [x] Reuse detection dùng cặp `previous_token_hash`/`previous_token_valid_until`; chưa cần `refresh_family_id` vì mỗi login là một session row và rotation không tạo session mới.
 
 ### 7.3. Revocation
 
@@ -273,27 +264,25 @@ async def revoke_session(session, reason: str) -> None:
 
 Gọi helper ở:
 
-- [ ] Logout
-- [ ] Reset password
-- [ ] Change password
-- [ ] Role change
-- [ ] Ban account
+- [x] Logout
+- [x] Reset password
+- [x] Change password (các session khác; session hiện tại giữ nguyên)
+- [x] Role change
+- [x] Ban account
 
 ### 7.4. Denylist
 
-- [ ] Tạo `src/common/token_denylist.py`.
-- [ ] Redis key: `jwt:deny:{sid}`.
-- [ ] TTL bằng thời gian còn lại của access token.
-- [ ] Nếu Redis lỗi:
-  - fallback kiểm tra session DB qua User Service, hoặc
-  - trả `503` cho mutation nhạy cảm.
-- [ ] Test: sau logout, access token cũ bị từ chối ngay.
+- [x] Tạo `src/common/token_denylist.py` (Redis backend + in-process fallback).
+- [x] Redis key: `jwt:deny:{sid}`.
+- [x] TTL = access TTL + leeway (bảo hiểm cho token còn hạn).
+- [x] Nếu Redis lỗi: log cảnh báo và fallback in-process; production nên đặt `REDIS_URL` để chia sẻ trạng thái giữa các instance.
+- [x] Test: sau logout/role change/ban, `sid` bị denylist ngay; refresh reuse bị revoke.
 
 ### 7.5. Giữ tương thích
 
-- [ ] `GET /auth/session` vẫn hoạt động.
-- [ ] Cookie-only flow vẫn hoạt động.
-- [ ] OpenAPI cập nhật schema login/refresh.
+- [x] `GET /auth/session` vẫn hoạt động.
+- [x] Cookie-only flow vẫn hoạt động.
+- [x] OpenAPI cập nhật schema login/refresh (thêm `/auth/refresh`, token fields).
 
 ### Gate P3
 
@@ -589,17 +578,19 @@ Mỗi PR nhỏ, có test, rollback độc lập.
 
 ## 17. Next action
 
-Phase 0, Phase 1 và Phase 2 đã hoàn tất. Bước tiếp theo là **Phase 3 — User Service phát access token**:
+Phase 0–3 đã hoàn tất. Bước tiếp theo là **Phase 4 — Gateway thành auth boundary**:
 
-- [ ] `POST /auth/login` trả `access_token`, `token_type`, `expires_in` bên cạnh cookie `forum_session` như cũ.
-- [ ] Thêm `POST /auth/refresh`: đọc refresh cookie/body, kiểm tra session + ban + timeout, rotate refresh token, trả access token mới.
-- [ ] Single-flight/grace window cho nhiều tab; phát hiện reuse token cũ và revoke session family.
-- [ ] Helper `revoke_session(session, reason)`: cập nhật DB + Redis denylist `jwt:deny:{sid}`.
-- [ ] Gọi revoke ở logout/reset password/change password/role change/ban.
-- [ ] Giữ tương thích `GET /auth/session` và cookie-only flow.
-- [ ] Gate P3: login trả token, rotation hoạt động, revoke có hiệu lực ngay, cookie flow cũ vẫn xanh.
+- [ ] Tạo `src/gateway/auth.py`: đọc `Authorization: Bearer`, verify access JWT, kiểm tra denylist theo `sid`.
+- [ ] Trả `401 TOKEN_EXPIRED` / `TOKEN_INVALID` / `403 TOKEN_REVOKED`.
+- [ ] Không có Bearer: fallback cookie trong giai đoạn chuyển đổi.
+- [ ] Với Bearer hợp lệ: bỏ `Authorization` gốc, mint internal JWT `aud` theo service, forward qua header nội bộ.
+- [ ] Không forward access token của client vào mạng nội bộ.
+- [ ] Route public `/auth/*`, thread/category/search không bắt buộc token.
+- [ ] CORS allowlist + `credentials` nếu cần; rate limit tập trung tại Gateway.
+- [ ] Metrics: `jwt_verify_success`, `jwt_verify_failure`, `jwt_refresh_total`, `jwt_denylist_hit`, `internal_token_mint_total`.
+- [ ] Gate P4: Bearer hợp lệ → service thành công; hết hạn → 401; revoked → 403/401; spoof header vẫn bị strip; load test p95 không giảm quá 10%.
 
-Phase 2 chưa đổi hành vi login; cookie/session flow hiện tại vẫn là mặc định. Hai việc Phase 1 còn để lại (rotate benchmark token, kiểm tra dump, `mem_limit`/`cpus`) được ghi ở mục 5.5/5.6 và sẽ xử lý trước khi push public hoặc trong Phase 7.
+Hai việc Phase 1 còn để lại (rotate benchmark token, kiểm tra dump, `mem_limit`/`cpus`) được ghi ở mục 5.5/5.6 và sẽ xử lý trước khi push public hoặc trong Phase 7.
 
 ---
 
@@ -614,3 +605,5 @@ Phase 2 chưa đổi hành vi login; cookie/session flow hiện tại vẫn là 
 | 2026-12-04 | P1 | Notes | Chưa rotate 50 token benchmark / kiểm tra dump thật (cần môi trường chạy thật) và chưa thêm `mem_limit`/`cpus` (để Phase 7). Code thay đổi vẫn uncommitted trên `feature/jwt-hybrid-auth`. |
 | 2026-12-04 | P2 | Done | `src/common/jwt_auth.py`: access/internal token, whitelist EdDSA/RS256, bắt buộc `exp/iat/nbf/iss/aud/sub/jti/type`, xác thực `kid` + key rotation, `JWTConfigurationError` cho production thiếu/example key. Config JWT thêm vào `BaseServiceSettings`; `scripts/generate_jwt_keys.py`; `.env.example` + `constraints.txt` (`cryptography==51.0.1`). 22 JWT unit tests pass; Pyright/Ruff sạch. Chưa đổi login/route nào. |
 | 2026-12-04 | P2 | Notes | Chưa dùng JWT ở runtime; Phase 3 mới phát access token. `JWT_PRIVATE_KEY`/`JWT_PUBLIC_KEY` để trống ở dev, production fail-fast khi build config. |
+| 2026-12-07 | P3 | Done | Login trả `access_token`/`token_type`/`expires_in` (hybrid/jwt) và vẫn set cookie. Thêm `POST /auth/refresh` với rotation, grace 30s, reuse detection revoke session. Thêm `previous_token_hash`/`previous_token_valid_until` + migration `users_0004`. Denylist `src/common/token_denylist.py` (Redis + in-process), gọi ở logout/reset/change-password/role change/ban. OpenAPI + README cập nhật `/auth/refresh` (64 operations). 10 test Phase 3 + full suite 368 passed; Ruff/Pyright sạch. |
+| 2026-12-07 | P3 | Notes | `AUTH_MODE` mặc định `hybrid`; đặt `cookie` để tắt token/refresh. Dev/test tự sinh Ed25519 ephemeral khi thiếu key; production fail-fast. Redis denylist fallback in-process nếu không có `REDIS_URL` — production cần Redis để chia sẻ giữa instance. |

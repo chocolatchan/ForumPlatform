@@ -33,7 +33,7 @@ DATABASES = [
 ]
 
 EXPECTED_HEADS = {
-    "users": "users_0003",
+    "users": "users_0004",
     "content": "content_0003",
     "interactions": "interactions_0002",
     "moderation": "moderation_0003",
@@ -367,7 +367,7 @@ def test_runbooks_use_current_heads_and_safe_restore_guidance() -> None:
         assert "--verify-only" in runbook
         assert "SHA256SUMS" in runbook
 
-    assert "users_0003" in staging_runbook
+    assert "users_0004" in staging_runbook
     assert "notifications_0004" in staging_runbook
     assert "scripts/migrate.py current all" not in staging_runbook
     assert "scripts/migrate.py upgrade all" not in staging_runbook

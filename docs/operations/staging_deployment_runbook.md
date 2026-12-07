@@ -103,7 +103,7 @@ Expected current heads from the repository migration graph:
 
 | Service | Database | Schema/version table | Expected head |
 |---|---|---|---|
-| users | `forum_users` | `users.alembic_version_users` | `users_0003` |
+| users | `forum_users` | `users.alembic_version_users` | `users_0004` |
 | content | `forum_content` | `content.alembic_version_content` | `content_0003` |
 | interactions | `forum_interactions` | `interactions.alembic_version_interactions` | `interactions_0002` |
 | moderation | `forum_moderation` | `moderation.alembic_version_moderation` | `moderation_0003` |
@@ -112,7 +112,7 @@ Expected current heads from the repository migration graph:
 
 #### Offline graph inspection (no database connection)
 
-Inspect the revision files under `migrations/<service>/versions/` and confirm that each service has one head: `users_0003`, `content_0003`, `interactions_0002`, `moderation_0003`, `notifications_0004`, `search_0002`. This repository-level check is safe because it does not contact PostgreSQL.
+Inspect the revision files under `migrations/<service>/versions/` and confirm that each service has one head: `users_0004`, `content_0003`, `interactions_0002`, `moderation_0003`, `notifications_0004`, `search_0002`. This repository-level check is safe because it does not contact PostgreSQL.
 
 #### Read-only database verification
 

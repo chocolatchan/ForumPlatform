@@ -138,6 +138,12 @@ class Session(Base):
         UUID(as_uuid=True), ForeignKey("users.accounts.id", ondelete="CASCADE"), nullable=False
     )
     session_token_hash: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    # Refresh-token rotation: the immediately previous hash stays valid for a
+    # short grace window so concurrent tabs do not log each other out.
+    previous_token_hash: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    previous_token_valid_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

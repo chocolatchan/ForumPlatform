@@ -172,15 +172,36 @@ class InternalTokenClaims:
     token_id: str
 
 
+_EPHEMERAL_KEYS: tuple[str, str] | None = None
+
+
+def _ephemeral_ed25519_keys() -> tuple[str, str]:
+    """Return a process-local keypair for development/test only.
+
+    This keeps local runs and unit tests working without provisioning keys.
+    Staging/production never reach this path because validation rejects empty
+    keys for those environments.  All services in one process share the pair.
+    """
+    global _EPHEMERAL_KEYS
+    if _EPHEMERAL_KEYS is None:
+        _EPHEMERAL_KEYS = generate_ed25519_keypair()
+    return _EPHEMERAL_KEYS
+
+
 def build_jwt_config(settings: _JWTSettings) -> JWTConfig:
     """Build and validate a :class:`JWTConfig` from service settings."""
+    private_key = settings.jwt_private_key
+    public_key = settings.jwt_public_key
+    if settings.environment in ("development", "test") and not private_key and not public_key:
+        private_key, public_key = _ephemeral_ed25519_keys()
+
     config = JWTConfig(
         algorithm=settings.jwt_algorithm,
         issuer=settings.jwt_issuer,
         audience=settings.jwt_audience,
         key_id=settings.jwt_key_id,
-        private_key=settings.jwt_private_key,
-        public_key=settings.jwt_public_key,
+        private_key=private_key,
+        public_key=public_key,
         access_ttl_seconds=settings.jwt_access_ttl_seconds,
         internal_ttl_seconds=settings.jwt_internal_ttl_seconds,
         leeway_seconds=settings.jwt_leeway_seconds,
