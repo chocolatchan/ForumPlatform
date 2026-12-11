@@ -927,7 +927,7 @@ async def get_own_profile(
 ) -> JSONResponse:
     """Get detailed private profile for authenticated user."""
     avatar_url = (
-        f"/uploads/images/{ctx.user.avatar_object_key}" if ctx.user.avatar_object_key else None
+        f"/api/v1/uploads/images/{ctx.user.avatar_object_key}" if ctx.user.avatar_object_key else None
     )
     return JSONResponse(
         status_code=status.HTTP_200_OK,
@@ -960,7 +960,7 @@ async def update_own_profile(
             account.bio = req.bio
 
     avatar_url = (
-        f"/uploads/images/{account.avatar_object_key}" if account.avatar_object_key else None
+        f"/api/v1/uploads/images/{account.avatar_object_key}" if account.avatar_object_key else None
     )
     return JSONResponse(
         status_code=status.HTTP_200_OK,
@@ -1064,7 +1064,7 @@ async def set_avatar(
         except httpx.HTTPError as exc:
             logger.warning("Failed to release old avatar %s: %s", old_avatar_id, exc)
 
-    avatar_url = f"/uploads/images/{req.image_id}"
+    avatar_url = f"/api/v1/uploads/images/{req.image_id}"
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={
@@ -1910,7 +1910,7 @@ async def change_email_verify(
     logger.info("Email updated successfully for account %s to %s", ctx.user.id, account.email)
 
     avatar_url = (
-        f"/uploads/images/{account.avatar_object_key}" if account.avatar_object_key else None
+        f"/api/v1/uploads/images/{account.avatar_object_key}" if account.avatar_object_key else None
     )
     return JSONResponse(
         status_code=status.HTTP_200_OK,
@@ -2015,7 +2015,7 @@ async def get_user_profile(user_id: uuid.UUID, request: Request) -> JSONResponse
                 "bio": account.bio,
                 "role": account.role,
                 "avatar_url": (
-                    f"/uploads/images/{account.avatar_object_key}"
+                    f"/api/v1/uploads/images/{account.avatar_object_key}"
                     if account.avatar_object_key
                     else None
                 ),

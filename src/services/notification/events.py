@@ -371,6 +371,7 @@ class EventHandlerRegistry:
         target_id_raw = event.data.get("target_id")
         recipient_id_raw = event.data.get("affected_user_id") or event.data.get("author_id")
         reason = event.data.get("reason", "Violated community guidelines")
+        metadata = event.data.get("metadata") or {}
 
         # For account actions (ban/unban/role_change), recipient is the target account itself
         if target_type == "account" and target_id_raw and not recipient_id_raw:
@@ -386,9 +387,15 @@ class EventHandlerRegistry:
             return []
 
         action_str = str(action) if action is not None else "unknown"
+        if action_str == "lock" and metadata.get("is_locked") is False:
+            action_str = "unlock"
+        elif action_str == "pin" and metadata.get("is_pinned") is False:
+            action_str = "unpin"
         action_titles = {
             "lock": "Your thread was locked by a moderator",
+            "unlock": "Your thread was unlocked by a moderator",
             "pin": "Your thread was pinned by a moderator",
+            "unpin": "Your thread was unpinned by a moderator",
             "soft_delete": f"Your {target_type} was removed by a moderator",
             "ban": "Your account has been banned",
             "unban": "Your account has been unbanned",

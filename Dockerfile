@@ -1,4 +1,13 @@
 # Python 3.14 slim, pinned to the multi-arch image digest published 2026-11-27.
+FROM node:22-alpine AS frontend-build
+
+WORKDIR /webapp
+COPY frontend-app/package.json frontend-app/package-lock.json ./
+RUN npm ci
+COPY frontend-app/index.html frontend-app/vite.config.js ./
+COPY frontend-app/src/ ./src/
+RUN npm run build
+
 FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
 WORKDIR /app
@@ -21,6 +30,7 @@ COPY docs/ /app/docs/
 COPY migrations/ /app/migrations/
 COPY scripts/ /app/scripts/
 COPY frontend/ /app/frontend/
+COPY --from=frontend-build /webapp/dist/ /app/frontend-app/dist/
 
 # Run as an unprivileged user by default. Services that must programmatically
 # install the SMTP egress guard (user-service, notification-service) override

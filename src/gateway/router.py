@@ -20,6 +20,7 @@ class GatewayRouter:
         # Patterns ordered from most specific to least specific
         self.rules: list[tuple[re.Pattern[str], str, str]] = [
             # 1. Interaction Service specific routes (must precede content/user general routes)
+            (re.compile(r"^votes$"), "interaction", settings.interaction_service_url),
             (
                 re.compile(r"^profile/bookmarks(/.*)?$"),
                 "interaction",

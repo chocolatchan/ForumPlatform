@@ -64,8 +64,15 @@ pip install -e ".[dev]"
 ### 5. Database Migrations
 Apply baseline schema migrations across all 6 service databases:
 ```bash
+read -r -s -p 'Initial admin password: ' INITIAL_ADMIN_PASSWORD; echo
+export INITIAL_ADMIN_PASSWORD
 python scripts/migrate.py upgrade all
+unset INITIAL_ADMIN_PASSWORD
 ```
+The user database migration creates the fixed administrator account:
+`admin` / `admin@forumplatform.local`. Store the password you chose securely;
+the migration hashes it and does not store or print it. Docker instructions are
+in the next section.
 
 ---
 
@@ -84,7 +91,10 @@ docker compose ps
 
 To run database migrations within the Docker environment:
 ```bash
-docker compose exec user-service python scripts/migrate.py upgrade all
+read -r -s -p 'Initial admin password: ' INITIAL_ADMIN_PASSWORD; echo
+export INITIAL_ADMIN_PASSWORD
+docker compose exec -e INITIAL_ADMIN_PASSWORD user-service python scripts/migrate.py upgrade all
+unset INITIAL_ADMIN_PASSWORD
 ```
 
 To reset development data and reinitialize databases completely:
@@ -94,7 +104,10 @@ docker compose down -v
 
 # Recreate containers and re-run migrations
 docker compose up -d
-docker compose exec user-service python scripts/migrate.py upgrade all
+read -r -s -p 'Initial admin password: ' INITIAL_ADMIN_PASSWORD; echo
+export INITIAL_ADMIN_PASSWORD
+docker compose exec -e INITIAL_ADMIN_PASSWORD user-service python scripts/migrate.py upgrade all
+unset INITIAL_ADMIN_PASSWORD
 ```
 
 ### 2. Local Process Execution (Alternative)
@@ -104,7 +117,10 @@ Run the services locally using your virtual environment:
 docker compose up -d postgres redis
 
 # 2. Run migrations:
+read -r -s -p 'Initial admin password: ' INITIAL_ADMIN_PASSWORD; echo
+export INITIAL_ADMIN_PASSWORD
 python scripts/migrate.py upgrade all
+unset INITIAL_ADMIN_PASSWORD
 
 # 3. Run API Gateway (Port 8000)
 uvicorn src.gateway.app:app --host 0.0.0.0 --port 8000 --reload

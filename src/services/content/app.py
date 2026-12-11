@@ -137,11 +137,20 @@ def serialize_category(c: Category) -> dict:
     }
 
 
-def serialize_thread(t: Thread, explicit_tags: list[ThreadTag] | None = None) -> dict:
+def serialize_thread(
+    t: Thread,
+    explicit_tags: list[ThreadTag] | None = None,
+    explicit_image_ids: list[uuid.UUID] | None = None,
+) -> dict:
     if explicit_tags is not None:
         tags = [tag_rel.tag for tag_rel in explicit_tags]
     else:
         tags = [tag_rel.tag for tag_rel in t.tags] if hasattr(t, "tags") and t.tags else []
+    image_ids = (
+        [str(image_id) for image_id in explicit_image_ids]
+        if explicit_image_ids is not None
+        else [str(attachment.id) for attachment in t.attachments if attachment.status == "linked"]
+    )
     return {
         "id": str(t.id),
         "author_id": str(t.author_id),
@@ -149,6 +158,7 @@ def serialize_thread(t: Thread, explicit_tags: list[ThreadTag] | None = None) ->
         "title": t.title,
         "body": t.body,
         "tags": tags,
+        "image_ids": image_ids,
         "status": t.status,
         "is_pinned": t.is_pinned,
         "is_locked": t.is_locked,
@@ -197,16 +207,24 @@ async def readiness() -> JSONResponse:
 # Categories
 # =============================================================================
 @app.get("/categories", tags=["Categories"])
-async def list_categories() -> dict[str, list[dict]]:
-    """Return category list matching the Category OpenAPI schema."""
+async def list_categories(
+    include_hidden: bool = Query(default=False),
+    current_user: ContentUser | None = Depends(get_optional_current_user),
+) -> dict[str, list[dict]]:
+    """Return public categories, or include hidden categories for admins."""
+    show_hidden = include_hidden and current_user is not None and current_user.role == "admin"
     async with content_db.session() as session:
-        query = (
-            select(Category)
-            .where(Category.is_hidden.is_(False))
-            .order_by(Category.sort_order.asc(), Category.name.asc())
-        )
+        query = select(Category)
+        if not show_hidden:
+            query = query.where(Category.is_hidden.is_(False))
+        query = query.order_by(Category.sort_order.asc(), Category.name.asc())
         categories = (await session.execute(query)).scalars().all()
-        return {"items": [serialize_category(c) for c in categories]}
+        return {
+            "items": [
+                {**serialize_category(category), "is_hidden": category.is_hidden}
+                for category in categories
+            ]
+        }
 
 
 @app.get("/categories/{category_id}", tags=["Categories"])
@@ -337,7 +355,9 @@ async def list_threads(
 
     async with content_db.session() as session:
         query = (
-            select(Thread).options(selectinload(Thread.tags)).where(Thread.status == "published")
+            select(Thread)
+            .options(selectinload(Thread.tags), selectinload(Thread.attachments))
+            .where(Thread.status == "published")
         )
 
         if category_id is not None:
@@ -491,7 +511,7 @@ async def create_thread(
 
     return JSONResponse(
         status_code=status.HTTP_201_CREATED,
-        content=serialize_thread(new_thread, tag_objects),
+        content=serialize_thread(new_thread, tag_objects, linked_attachment_ids),
     )
 
 
@@ -499,7 +519,9 @@ async def create_thread(
 async def get_thread(thread_id: uuid.UUID, request: Request) -> JSONResponse:
     """Get thread details by ID."""
     async with content_db.session() as session:
-        query = select(Thread).options(selectinload(Thread.tags)).where(Thread.id == thread_id)
+        query = select(Thread).options(
+            selectinload(Thread.tags), selectinload(Thread.attachments)
+        ).where(Thread.id == thread_id)
         thread = (await session.execute(query)).scalar_one_or_none()
         if not thread or thread.status in ("deleted", "hidden"):
             return error_response(
@@ -528,7 +550,7 @@ async def edit_thread(
 ) -> JSONResponse:
     """Edit own thread title, body, and tags."""
     async with content_db.transaction() as session:
-        query = select(Thread).options(selectinload(Thread.tags)).where(Thread.id == thread_id)
+        query = select(Thread).options(selectinload(Thread.tags), selectinload(Thread.attachments)).where(Thread.id == thread_id)
         thread = (await session.execute(query)).scalar_one_or_none()
         if not thread or thread.status == "deleted":
             return error_response(
@@ -683,7 +705,7 @@ async def lock_thread(
 ) -> JSONResponse:
     """Lock or unlock a thread (Moderator/Admin only)."""
     async with content_db.transaction() as session:
-        query = select(Thread).options(selectinload(Thread.tags)).where(Thread.id == thread_id)
+        query = select(Thread).options(selectinload(Thread.tags), selectinload(Thread.attachments)).where(Thread.id == thread_id)
         thread = (await session.execute(query)).scalar_one_or_none()
         if not thread or thread.status == "deleted":
             return error_response(
@@ -721,7 +743,7 @@ async def pin_thread(
 ) -> JSONResponse:
     """Pin or unpin a thread (Moderator/Admin only)."""
     async with content_db.transaction() as session:
-        query = select(Thread).options(selectinload(Thread.tags)).where(Thread.id == thread_id)
+        query = select(Thread).options(selectinload(Thread.tags), selectinload(Thread.attachments)).where(Thread.id == thread_id)
         thread = (await session.execute(query)).scalar_one_or_none()
         if not thread or thread.status == "deleted":
             return error_response(
@@ -760,7 +782,7 @@ async def set_best_answer(
 ) -> JSONResponse:
     """Set best answer comment for a thread (Owner only)."""
     async with content_db.transaction() as session:
-        query = select(Thread).options(selectinload(Thread.tags)).where(Thread.id == thread_id)
+        query = select(Thread).options(selectinload(Thread.tags), selectinload(Thread.attachments)).where(Thread.id == thread_id)
         thread = (await session.execute(query)).scalar_one_or_none()
         if not thread or thread.status == "deleted":
             return error_response(

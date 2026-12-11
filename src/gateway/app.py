@@ -33,6 +33,9 @@ OPENAPI_SPEC_PATH = (
     Path(__file__).resolve().parent.parent / "docs" / "forum_public_api.openapi.yaml"
 )
 FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
+FRONTEND_BUILD_DIR = (
+    Path(__file__).resolve().parent.parent.parent / "frontend-app" / "dist"
+)
 _cached_openapi: dict | None = None
 
 
@@ -219,9 +222,34 @@ async def gateway_proxy(request: Request, path: str) -> Response:
 if FRONTEND_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
-    @app.get("/", include_in_schema=False)
-    async def serve_index() -> Response:
-        index_file = FRONTEND_DIR / "index.html"
-        if index_file.is_file():
-            return FileResponse(str(index_file))
-        return JSONResponse({"status": "ok", "message": "Forum Platform Gateway"})
+if FRONTEND_BUILD_DIR.is_dir():
+    app.mount(
+        "/assets",
+        StaticFiles(directory=str(FRONTEND_BUILD_DIR / "assets")),
+        name="frontend-assets",
+    )
+
+
+def frontend_index() -> Path:
+    """Prefer the React build; keep the original UI available before it is built."""
+    react_index = FRONTEND_BUILD_DIR / "index.html"
+    if react_index.is_file():
+        return react_index
+    return FRONTEND_DIR / "index.html"
+
+
+@app.get("/", include_in_schema=False)
+async def serve_index() -> Response:
+    index_file = frontend_index()
+    if index_file.is_file():
+        return FileResponse(str(index_file))
+    return JSONResponse({"status": "ok", "message": "Forum Platform Gateway"})
+
+
+@app.get("/{path:path}", include_in_schema=False)
+async def serve_frontend_route(path: str) -> Response:
+    """Let client-side routes such as /threads/{id} load on direct navigation."""
+    index_file = frontend_index()
+    if index_file.is_file() and FRONTEND_BUILD_DIR.joinpath("index.html").is_file():
+        return FileResponse(str(index_file))
+    return JSONResponse({"detail": "Not Found"}, status_code=404)

@@ -54,7 +54,9 @@ def render_moderation_email(
         "role_change": "Notice: Your account permissions have changed",
         "soft_delete": f"Notice: Your {target_type} was removed by a moderator",
         "lock": "Notice: Your thread was locked by a moderator",
+        "unlock": "Notice: Your thread was unlocked by a moderator",
         "pin": "Notice: Your thread was pinned by a moderator",
+        "unpin": "Notice: Your thread was unpinned by a moderator",
     }
     subject = action_titles.get(action, f"Notice regarding your account: {action}")
 

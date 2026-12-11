@@ -1201,6 +1201,53 @@ paths:
   # ===========================================================================
   # INTERACTIONS
   # ===========================================================================
+  /votes:
+    get:
+      tags: [Interactions]
+      summary: Get vote totals and current-user votes for a page of targets
+      operationId: getVoteStates
+      security:
+        - bearerAuth: []
+        - sessionCookie: []
+      parameters:
+        - name: thread_ids
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 50
+            items:
+              type: string
+              format: uuid
+        - name: comment_ids
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 50
+            items:
+              type: string
+              format: uuid
+      responses:
+        '200':
+          description: Current aggregate score and per-user vote for each requested target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/VoteStateResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /threads/{thread_id}/vote:
     parameters:
       - $ref: '#/components/parameters/ThreadId'

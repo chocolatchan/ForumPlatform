@@ -197,7 +197,9 @@ class GatewayAuthenticator:
 
         headers = {
             "X-Internal-Token": internal_token,
-            "X-Forwarded-User-ID": claims.user_id,
+            # JWT claims are parsed into UUID objects; HTTP header values must
+            # be text. Keep the canonical UUID representation used downstream.
+            "X-Forwarded-User-ID": str(claims.user_id),
             "X-Forwarded-Username": claims.username,
             "X-Forwarded-Role": claims.role,
         }

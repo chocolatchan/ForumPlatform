@@ -136,6 +136,8 @@ jobs:
 
       - name: Apply all migrations
         run: python scripts/migrate.py upgrade all
+        env:
+          INITIAL_ADMIN_PASSWORD: ci-bootstrap-admin-passphrase-2026
 
       - name: Run PostgreSQL-backed suites
         run: |

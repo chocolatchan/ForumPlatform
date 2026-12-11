@@ -174,6 +174,65 @@ async def _read_vote_state(
 
 
 @app.get(
+    "/votes",
+    tags=["Interactions"],
+    dependencies=[Depends(get_current_user)],
+)
+async def get_vote_states(
+    thread_ids: list[uuid.UUID] = Query(default=[]),
+    comment_ids: list[uuid.UUID] = Query(default=[]),
+    current_user: InteractionUser = Depends(get_current_user),
+) -> dict[str, list[dict[str, object]]]:
+    """Return aggregate and current-user vote states for a page of targets."""
+    thread_ids = list(dict.fromkeys(thread_ids))
+    comment_ids = list(dict.fromkeys(comment_ids))
+    if len(thread_ids) > 50 or len(comment_ids) > 50:
+        return {"items": []}
+
+    items: list[dict[str, object]] = []
+    async with interaction_db.session() as session:
+        if thread_ids:
+            totals = dict((await session.execute(
+                select(Vote.thread_id, func.coalesce(func.sum(Vote.value), 0))
+                .where(Vote.thread_id.in_(thread_ids))
+                .group_by(Vote.thread_id)
+            )).all())
+            mine = dict((await session.execute(
+                select(Vote.thread_id, Vote.value).where(
+                    Vote.voter_id == current_user.id,
+                    Vote.thread_id.in_(thread_ids),
+                )
+            )).all())
+            items.extend({
+                "target_type": "thread",
+                "target_id": str(target_id),
+                "score": int(totals.get(target_id, 0)),
+                "my_vote": mine.get(target_id),
+            } for target_id in thread_ids)
+
+        if comment_ids:
+            totals = dict((await session.execute(
+                select(Vote.comment_id, func.coalesce(func.sum(Vote.value), 0))
+                .where(Vote.comment_id.in_(comment_ids))
+                .group_by(Vote.comment_id)
+            )).all())
+            mine = dict((await session.execute(
+                select(Vote.comment_id, Vote.value).where(
+                    Vote.voter_id == current_user.id,
+                    Vote.comment_id.in_(comment_ids),
+                )
+            )).all())
+            items.extend({
+                "target_type": "comment",
+                "target_id": str(target_id),
+                "score": int(totals.get(target_id, 0)),
+                "my_vote": mine.get(target_id),
+            } for target_id in comment_ids)
+
+    return {"items": items}
+
+
+@app.get(
     "/threads/{thread_id}/vote",
     tags=["Interactions"],
     dependencies=[Depends(get_current_user)],

@@ -78,7 +78,7 @@ services:
       # No recipient filter: development/test application email for every
       # application recipient is routed here and preserved as Mailpit metadata.
     ports:
-      - "${MAILPIT_UI_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
     healthcheck:
       test: ["CMD", "/mailpit", "readyz"]
       interval: 5s
@@ -341,7 +341,11 @@ services:
       dockerfile: Dockerfile
     container_name: forum_api_gateway
     restart: unless-stopped
+    user: "0:0"
+    entrypoint: ["sh", "/app/scripts/gateway_entrypoint.sh"]
     command: ["uvicorn", "src.gateway.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    tmpfs:
+      - /run/gateway
     environment:
       PORT: 8000
       USER_SERVICE_URL: http://user-service:8001

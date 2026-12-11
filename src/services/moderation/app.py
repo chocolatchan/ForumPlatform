@@ -142,6 +142,30 @@ def serialize_action(a: ModerationAction) -> dict:
     }
 
 
+async def get_target_author_id(
+    target_type: str, target_id: uuid.UUID, request_id: str
+) -> uuid.UUID | None:
+    """Resolve the content owner before moderation changes or hides the target."""
+    if target_type == "account":
+        return target_id
+    if target_type not in ("thread", "comment"):
+        return None
+
+    client = get_content_http_client()
+    path = "threads" if target_type == "thread" else "comments"
+    try:
+        response = await client.get(
+            f"{moderation_settings.content_service_url.rstrip('/')}/{path}/{target_id}",
+            headers={"X-Request-ID": request_id},
+        )
+        if response.status_code != 200:
+            return None
+        author_id = response.json().get("author_id")
+        return uuid.UUID(str(author_id)) if author_id else None
+    except (httpx.HTTPError, ValueError, TypeError):
+        return None
+
+
 # --- Health & Readiness ---
 @app.get("/health/live", tags=["Health"])
 async def liveness() -> dict[str, str]:
@@ -649,6 +673,11 @@ async def apply_report_moderation_action(
                 status_code=status.HTTP_200_OK, content=serialize_action(action_entity)
             )
 
+        # Resolve the owner before an action can hide or remove the content.
+        affected_user_id = await get_target_author_id(
+            report.target_type, target_id, req_id
+        )
+
         # 2. Remote enforcement action
         remote_success, err_msg = await execute_remote_action(
             action=req.action,
@@ -712,7 +741,9 @@ async def apply_report_moderation_action(
                 "action": req.action,
                 "target_type": report.target_type,
                 "target_id": str(target_id),
+                "affected_user_id": str(affected_user_id) if affected_user_id else None,
                 "reason": req.reason,
+                "metadata": req.metadata,
                 "status": "actioned",
             },
         )
@@ -735,6 +766,8 @@ async def apply_proactive_moderation_action(
     req_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
     cookie_token = request.cookies.get(moderation_settings.session_cookie_name)
     csrf_token = request.headers.get("X-CSRF-Token")
+
+    affected_user_id = await get_target_author_id(req.target_type, req.target_id, req_id)
 
     remote_success, err_msg = await execute_remote_action(
         action=req.action,
@@ -791,7 +824,11 @@ async def apply_proactive_moderation_action(
                 "action": req.action,
                 "target_type": req.target_type,
                 "target_id": str(req.target_id),
+                "affected_user_id": str(affected_user_id)
+                if affected_user_id
+                else None,
                 "reason": req.reason,
+                "metadata": req.metadata,
             },
         )
         session.add(outbox)

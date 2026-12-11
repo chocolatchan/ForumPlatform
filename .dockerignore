@@ -12,4 +12,6 @@ venv/
 .gitignore
 .env
 uploads/
+frontend-app/node_modules/
+frontend-app/dist/
 /tmp/
