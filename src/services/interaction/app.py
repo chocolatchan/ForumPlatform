@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from fastapi import Depends, FastAPI, Query, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 
@@ -152,15 +152,17 @@ async def get_user_reputation(user_id: uuid.UUID) -> dict[str, int | str]:
 # Voting & Reactions
 # =============================================================================
 async def _read_vote_state(
-    *, target_type: str, target_id: uuid.UUID, user_id: uuid.UUID
+    *, target_type: str, target_id: uuid.UUID, user_id: uuid.UUID | None
 ) -> dict[str, object]:
     async with interaction_db.session() as session:
         target_column = Vote.thread_id if target_type == "thread" else Vote.comment_id
-        vote_query = select(Vote.value).where(
-            Vote.voter_id == user_id,
-            target_column == target_id,
-        )
-        my_vote = (await session.execute(vote_query)).scalar_one_or_none()
+        my_vote = None
+        if user_id is not None:
+            vote_query = select(Vote.value).where(
+                Vote.voter_id == user_id,
+                target_column == target_id,
+            )
+            my_vote = (await session.execute(vote_query)).scalar_one_or_none()
         score_query = select(func.coalesce(func.sum(Vote.value), 0)).where(
             target_column == target_id
         )
@@ -173,15 +175,24 @@ async def _read_vote_state(
     }
 
 
+async def get_optional_vote_user(request: Request) -> InteractionUser | None:
+    """Allow public score reads while still returning a user's own vote when signed in."""
+    try:
+        return await get_current_user(request)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            return None
+        raise
+
+
 @app.get(
     "/votes",
     tags=["Interactions"],
-    dependencies=[Depends(get_current_user)],
 )
 async def get_vote_states(
     thread_ids: list[uuid.UUID] = Query(default=[]),
     comment_ids: list[uuid.UUID] = Query(default=[]),
-    current_user: InteractionUser = Depends(get_current_user),
+    current_user: InteractionUser | None = Depends(get_optional_vote_user),
 ) -> dict[str, list[dict[str, object]]]:
     """Return aggregate and current-user vote states for a page of targets."""
     thread_ids = list(dict.fromkeys(thread_ids))
@@ -197,12 +208,14 @@ async def get_vote_states(
                 .where(Vote.thread_id.in_(thread_ids))
                 .group_by(Vote.thread_id)
             )).all())
-            mine = dict((await session.execute(
-                select(Vote.thread_id, Vote.value).where(
-                    Vote.voter_id == current_user.id,
-                    Vote.thread_id.in_(thread_ids),
-                )
-            )).all())
+            mine = {}
+            if current_user is not None:
+                mine = dict((await session.execute(
+                    select(Vote.thread_id, Vote.value).where(
+                        Vote.voter_id == current_user.id,
+                        Vote.thread_id.in_(thread_ids),
+                    )
+                )).all())
             items.extend({
                 "target_type": "thread",
                 "target_id": str(target_id),
@@ -216,12 +229,14 @@ async def get_vote_states(
                 .where(Vote.comment_id.in_(comment_ids))
                 .group_by(Vote.comment_id)
             )).all())
-            mine = dict((await session.execute(
-                select(Vote.comment_id, Vote.value).where(
-                    Vote.voter_id == current_user.id,
-                    Vote.comment_id.in_(comment_ids),
-                )
-            )).all())
+            mine = {}
+            if current_user is not None:
+                mine = dict((await session.execute(
+                    select(Vote.comment_id, Vote.value).where(
+                        Vote.voter_id == current_user.id,
+                        Vote.comment_id.in_(comment_ids),
+                    )
+                )).all())
             items.extend({
                 "target_type": "comment",
                 "target_id": str(target_id),
@@ -235,30 +250,28 @@ async def get_vote_states(
 @app.get(
     "/threads/{thread_id}/vote",
     tags=["Interactions"],
-    dependencies=[Depends(get_current_user)],
 )
 async def get_thread_vote(
     thread_id: uuid.UUID,
-    current_user: InteractionUser = Depends(get_current_user),
+    current_user: InteractionUser | None = Depends(get_optional_vote_user),
 ) -> dict[str, object]:
     """Return aggregate thread score and the authenticated user's vote state."""
     return await _read_vote_state(
-        target_type="thread", target_id=thread_id, user_id=current_user.id
+        target_type="thread", target_id=thread_id, user_id=current_user.id if current_user else None
     )
 
 
 @app.get(
     "/comments/{comment_id}/vote",
     tags=["Interactions"],
-    dependencies=[Depends(get_current_user)],
 )
 async def get_comment_vote(
     comment_id: uuid.UUID,
-    current_user: InteractionUser = Depends(get_current_user),
+    current_user: InteractionUser | None = Depends(get_optional_vote_user),
 ) -> dict[str, object]:
     """Return aggregate comment score and the authenticated user's vote state."""
     return await _read_vote_state(
-        target_type="comment", target_id=comment_id, user_id=current_user.id
+        target_type="comment", target_id=comment_id, user_id=current_user.id if current_user else None
     )
 
 

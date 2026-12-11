@@ -1206,9 +1206,7 @@ paths:
       tags: [Interactions]
       summary: Get vote totals and current-user votes for a page of targets
       operationId: getVoteStates
-      security:
-        - bearerAuth: []
-        - sessionCookie: []
+      security: []
       parameters:
         - name: thread_ids
           in: query
@@ -1245,19 +1243,15 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/VoteStateResponse'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
 
   /threads/{thread_id}/vote:
     parameters:
       - $ref: '#/components/parameters/ThreadId'
     get:
       tags: [Interactions]
-      summary: Get current user's thread vote and aggregate score
+      summary: Get aggregate thread score and optional current-user vote
       operationId: getThreadVote
-      security:
-        - bearerAuth: []
-        - sessionCookie: []
+      security: []
       responses:
         '200':
           description: Current vote state
@@ -1265,8 +1259,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VoteStateResponse'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
     put:
       tags: [Interactions]
       summary: Vote on thread
@@ -1306,11 +1298,9 @@ paths:
           format: uuid
     get:
       tags: [Interactions]
-      summary: Get current user's comment vote and aggregate score
+      summary: Get aggregate comment score and optional current-user vote
       operationId: getCommentVote
-      security:
-        - bearerAuth: []
-        - sessionCookie: []
+      security: []
       responses:
         '200':
           description: Current vote state
@@ -1318,8 +1308,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VoteStateResponse'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
     put:
       tags: [Interactions]
       summary: Vote on comment

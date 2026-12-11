@@ -38,17 +38,31 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-forum_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-forum_dev_password}
-      POSTGRES_DB: forum_users
+      POSTGRES_DB: ${POSTGRES_DB:-forum_users}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./scripts/init_databases.sql:/docker-entrypoint-initdb.d/01_init_databases.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-forum_admin}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-forum_admin} -d ${POSTGRES_DB:-forum_users}"]
       interval: 5s
       timeout: 5s
       retries: 5
+    networks:
+      - forum_network
+
+  cloudbeaver:
+    image: dbeaver/cloudbeaver:latest
+    container_name: forum_cloudbeaver
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${CLOUDBEAVER_PORT:-8978}:8978"
+    volumes:
+      - cloudbeaver_workspace:/opt/cloudbeaver/workspace
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - forum_network
 
@@ -164,6 +178,8 @@ services:
       TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
     expose:
       - "8002"
+    ports:
+      - "8002:8002"
     secrets:
       - jwt_public_key
     volumes:
@@ -203,6 +219,8 @@ services:
       TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
     expose:
       - "8003"
+    ports:
+      - "8003:8003"
     secrets:
       - jwt_public_key
     depends_on:
@@ -240,6 +258,8 @@ services:
       TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
     expose:
       - "8004"
+    ports:
+      - "8004:8004"
     secrets:
       - jwt_public_key
     depends_on:
@@ -283,6 +303,8 @@ services:
       EMAIL_WORKER_LEASE_TIMEOUT_SECONDS: ${EMAIL_WORKER_LEASE_TIMEOUT_SECONDS:-300}
     expose:
       - "8005"
+    ports:
+      - "8005:8005"
     secrets:
       - jwt_public_key
     depends_on:
@@ -322,6 +344,8 @@ services:
       TRUST_FORWARDED_IDENTITY: ${TRUST_FORWARDED_IDENTITY:-false}
     expose:
       - "8006"
+    ports:
+      - "8006:8006"
     secrets:
       - jwt_public_key
     depends_on:
@@ -405,3 +429,4 @@ volumes:
   postgres_data:
   redis_data:
   content_uploads:
+  cloudbeaver_workspace:

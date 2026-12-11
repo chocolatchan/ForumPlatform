@@ -30,4 +30,5 @@ uploads/
 .agents
 .aws
 .codex
+.reports/
 backups
